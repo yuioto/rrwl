@@ -10,7 +10,18 @@ pub enum Request {
     Write { path: String, data: String },
 }
 
+/// Stable identity and permissions within one server lifetime.
+#[derive(Clone, Debug)]
+pub struct Metadata {
+    pub id: u64,
+    pub directory: bool,
+    pub readable: bool,
+    pub writable: bool,
+    pub length: u64,
+}
+
 pub trait FileSystem {
+    fn stat(&mut self, path: &str) -> Result<Metadata>;
     fn list(&self, path: &str) -> Result<Vec<String>>;
     fn read(&mut self, path: &str) -> Result<Vec<u8>>;
     fn write(&mut self, path: &str, data: &str) -> Result<()>;

@@ -1,8 +1,64 @@
 use super::App;
-use crate::vfs::{FileSystem, Input, components};
+use crate::vfs::{FileSystem, Input, Metadata, components};
 use anyhow::{Result, bail, ensure};
 
 impl FileSystem for App {
+    fn stat(&mut self, path: &str) -> Result<Metadata> {
+        let (id, directory, writable) = match components(path)?.as_slice() {
+            [] => (0, true, false),
+            ["ctl"] => (1, false, true),
+            ["output"] => (2, true, false),
+            ["output", "info"] => (3, false, false),
+            ["output", "frame.ppm"] => (4, false, false),
+            ["windows"] => (5, true, false),
+            ["windows", id] | ["windows", id, _] => {
+                let number: u64 = id.parse()?;
+                ensure!(number.to_string() == *id, "non-canonical window ID");
+                self.window(number)?;
+                let offset = match components(path)?.as_slice() {
+                    [_, _] => 0,
+                    [_, _, "info"] => 1,
+                    [_, _, "ctl"] => 2,
+                    [_, _, "input"] => 3,
+                    [_, _, "frame.ppm"] => 4,
+                    _ => bail!("file does not exist: {path}"),
+                };
+                let id = number
+                    .checked_mul(8)
+                    .and_then(|n| n.checked_add(8 + offset))
+                    .ok_or_else(|| anyhow::anyhow!("window ID overflow"))?;
+                (id, offset == 0, offset == 2 || offset == 3)
+            }
+            _ => bail!("file does not exist: {path}"),
+        };
+        let length = if directory || writable {
+            0
+        } else if path.ends_with("/frame.ppm") {
+            let size = if path == "/output/frame.ppm" {
+                self.size
+            } else {
+                let parts = components(path)?;
+                let w = self.window(parts[1].parse()?)?;
+                (w.rect.size.w, w.rect.size.h)
+            };
+            if size.0 == 0 || size.1 == 0 {
+                0
+            } else {
+                format!("P6\n{} {}\n255\n", size.0, size.1).len() as u64
+                    + size.0 as u64 * size.1 as u64 * 3
+            }
+        } else {
+            self.read(path)?.len() as u64
+        };
+        Ok(Metadata {
+            id,
+            directory,
+            readable: !writable,
+            writable,
+            length,
+        })
+    }
+
     fn list(&self, path: &str) -> Result<Vec<String>> {
         let names: Vec<String> = match components(path)?.as_slice() {
             [] => ["ctl", "output", "windows"].map(String::from).to_vec(),
