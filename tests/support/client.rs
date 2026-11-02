@@ -20,6 +20,7 @@ pub(crate) struct State {
     pub(crate) buttons: usize,
     pub(crate) axes: usize,
     pub(crate) frames: usize,
+    pub(crate) closes: usize,
     pub(crate) entered_keys: Vec<Vec<u8>>,
     pub(crate) depressed_modifiers: u32,
     pub(crate) button_releases: usize,
@@ -78,8 +79,10 @@ impl Dispatch<xdg_toplevel::XdgToplevel, usize> for State {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let xdg_toplevel::Event::Configure { width, height, .. } = event {
-            s.sizes[*i] = (width, height);
+        match event {
+            xdg_toplevel::Event::Configure { width, height, .. } => s.sizes[*i] = (width, height),
+            xdg_toplevel::Event::Close => s.closes += 1,
+            _ => (),
         }
     }
 }

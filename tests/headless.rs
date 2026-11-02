@@ -4,3 +4,6 @@ mod support;
 mod lifecycle;
 #[path = "headless/render.rs"]
 mod render;
+
+#[path = "headless/mount.rs"]
+mod mount;
