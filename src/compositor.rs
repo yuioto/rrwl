@@ -31,12 +31,13 @@
 
 use crate::{
     transport,
-    vfs::{FileSystem, components},
+    vfs::{FileSystem, Input, components},
 };
 use anyhow::{Result, bail, ensure};
 use smithay::{
     backend::{
         allocator::Fourcc,
+        input::{Axis, AxisSource, ButtonState, KeyState},
         renderer::{
             Bind, Color32F, ExportMem, Frame, Offscreen, Renderer,
             element::{
@@ -50,8 +51,15 @@ use smithay::{
     },
     delegate_compositor, delegate_data_device, delegate_output, delegate_seat, delegate_shm,
     delegate_xdg_shell,
-    desktop::utils::send_frames_surface_tree,
-    input::{Seat, SeatHandler, SeatState},
+    desktop::{
+        WindowSurfaceType,
+        utils::{send_frames_surface_tree, under_from_surface_tree},
+    },
+    input::{
+        Seat, SeatHandler, SeatState,
+        keyboard::FilterResult,
+        pointer::{AxisFrame, ButtonEvent, MotionEvent},
+    },
     output::{Mode, Output, PhysicalProperties, Subpixel},
     reexports::{
         wayland_protocols::xdg::shell::server::xdg_toplevel,
@@ -190,6 +198,7 @@ struct App {
     windows: Vec<Window>,
     next_id: u64,
     focused: Option<u64>,
+    pointer_window: Option<u64>,
     size: (i32, i32),
     start: Instant,
     running: bool,
@@ -317,7 +326,93 @@ impl App {
         }
         Ok(())
     }
-
+    fn input(&mut self, id: u64, input: Input) -> Result<()> {
+        let w = self.window(id)?;
+        let surface = w.surface.wl_surface().clone();
+        let rect = w.rect;
+        let origin = w.origin();
+        if let Input::Motion(x, y) = input {
+            ensure!(
+                x >= 0.0 && y >= 0.0 && x < rect.size.w as f64 && y < rect.size.h as f64,
+                "motion outside window tile"
+            );
+        }
+        let time = self.start.elapsed().as_millis() as u32;
+        let serial = SERIAL_COUNTER.next_serial();
+        let pointer = self.seat.get_pointer().unwrap();
+        match input {
+            Input::Key(code, down) => {
+                self.focus(id)?;
+                self.seat.get_keyboard().unwrap().input::<(), _>(
+                    self,
+                    (code + 8).into(),
+                    if down {
+                        KeyState::Pressed
+                    } else {
+                        KeyState::Released
+                    },
+                    serial,
+                    time,
+                    |_, _, _| FilterResult::Forward,
+                );
+            }
+            Input::Motion(x, y) => {
+                let location = (rect.loc.x as f64 + x, rect.loc.y as f64 + y).into();
+                let hit =
+                    under_from_surface_tree(&surface, location, origin, WindowSurfaceType::ALL)
+                        .map(|(s, p)| (s, p.to_f64()));
+                self.pointer_window = hit.as_ref().map(|_| id);
+                pointer.motion(
+                    self,
+                    hit,
+                    &MotionEvent {
+                        location,
+                        serial,
+                        time,
+                    },
+                );
+                pointer.frame(self);
+            }
+            Input::Button(code, down) => {
+                ensure!(
+                    self.pointer_window == Some(id) && pointer.current_focus().is_some(),
+                    "move pointer to this window before sending buttons"
+                );
+                if down {
+                    self.focus(id)?;
+                }
+                pointer.button(
+                    self,
+                    &ButtonEvent {
+                        serial,
+                        time,
+                        button: code,
+                        state: if down {
+                            ButtonState::Pressed
+                        } else {
+                            ButtonState::Released
+                        },
+                    },
+                );
+                pointer.frame(self);
+            }
+            Input::Scroll(x, y) => {
+                ensure!(
+                    self.pointer_window == Some(id) && pointer.current_focus().is_some(),
+                    "move pointer to this window before scrolling"
+                );
+                pointer.axis(
+                    self,
+                    AxisFrame::new(time)
+                        .source(AxisSource::Continuous)
+                        .value(Axis::Horizontal, x)
+                        .value(Axis::Vertical, y),
+                );
+                pointer.frame(self);
+            }
+        }
+        Ok(())
+    }
     fn screenshot(
         &mut self,
         crop: Option<Rectangle<i32, smithay::utils::Logical>>,
@@ -372,12 +467,14 @@ impl App {
 impl FileSystem for App {
     fn list(&self, path: &str) -> Result<Vec<String>> {
         let names: Vec<String> = match components(path)?.as_slice() {
-            [] => ["output", "windows"].map(String::from).to_vec(),
+            [] => ["ctl", "output", "windows"].map(String::from).to_vec(),
             ["output"] => ["info", "frame.ppm"].map(String::from).to_vec(),
             ["windows"] => self.windows.iter().map(|w| w.id.to_string()).collect(),
             ["windows", id] => {
                 self.window(id.parse()?)?;
-                ["info", "frame.ppm"].map(String::from).to_vec()
+                ["info", "ctl", "input", "frame.ppm"]
+                    .map(String::from)
+                    .to_vec()
             }
             _ => bail!("not a directory: {path}"),
         };
@@ -405,8 +502,26 @@ impl FileSystem for App {
             _ => bail!("not a readable file: {path}"),
         }
     }
-    fn write(&mut self, _path: &str, _data: &str) -> Result<()> {
-        bail!("filesystem is read-only")
+    fn write(&mut self, path: &str, data: &str) -> Result<()> {
+        match components(path)?.as_slice() {
+            ["ctl"] if data.trim() == "quit" => {
+                self.running = false;
+                Ok(())
+            }
+            ["windows", id, "input"] => self.input(id.parse()?, Input::parse(data)?),
+            ["windows", id, "ctl"] => {
+                let id = id.parse()?;
+                match data.trim() {
+                    "focus" => self.focus(id),
+                    "close" => {
+                        self.window(id)?.surface.send_close();
+                        Ok(())
+                    }
+                    _ => bail!("expected focus or close"),
+                }
+            }
+            _ => bail!("not a writable file or unsupported command: {path}"),
+        }
     }
 }
 
@@ -472,6 +587,7 @@ pub fn run(runtime: &Path, socket: &Path, width: i32, height: i32) -> Result<()>
         windows: vec![],
         next_id: 1,
         focused: None,
+        pointer_window: None,
         size: (width, height),
         start: Instant::now(),
         running: true,

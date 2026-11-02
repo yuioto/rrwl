@@ -1,7 +1,10 @@
 use rrwl::{compositor, transport, vfs};
 
 use anyhow::{Context, Result, bail};
-use std::{io::Write, path::PathBuf};
+use std::{
+    io::{Read, Write},
+    path::PathBuf,
+};
 use vfs::Request;
 
 fn main() -> Result<()> {
@@ -9,7 +12,7 @@ fn main() -> Result<()> {
     let command = args.next().unwrap_or_else(|| "help".into());
     if command == "help" || command == "--help" {
         println!(
-            "rrwl serve [WIDTH HEIGHT]\nrrwl ls PATH\nrrwl read PATH\n\nRRWL_SOCKET overrides $XDG_RUNTIME_DIR/rrwl/control.sock.\nserve creates $XDG_RUNTIME_DIR/rrwl (0700) and wayland-rrwl."
+            "rrwl serve [WIDTH HEIGHT]\nrrwl ls PATH\nrrwl read PATH\nrrwl write PATH [DATA] (otherwise stdin)\n\nRRWL_SOCKET overrides $XDG_RUNTIME_DIR/rrwl/control.sock.\nserve creates $XDG_RUNTIME_DIR/rrwl (0700) and wayland-rrwl."
         );
         return Ok(());
     }
@@ -28,6 +31,17 @@ fn main() -> Result<()> {
     let request = match command.as_str() {
         "ls" => Request::List { path },
         "read" => Request::Read { path },
+        "write" => {
+            let data = match args.next() {
+                Some(s) => s,
+                None => {
+                    let mut s = String::new();
+                    std::io::stdin().take(65537).read_to_string(&mut s)?;
+                    s
+                }
+            };
+            Request::Write { path, data }
+        }
         _ => bail!("unknown command: {command}"),
     };
     anyhow::ensure!(args.next().is_none(), "unexpected argument");
