@@ -10,6 +10,7 @@ use std::{
 
 const MAX_REQUEST: usize = 65536;
 struct Peer {
+    watch: crate::readiness::Watch,
     stream: UnixStream,
     input: Vec<u8>,
     output: Option<Vec<u8>>,
@@ -19,20 +20,35 @@ struct Peer {
 pub struct Server {
     listener: crate::listener::LockedListener,
     peers: Vec<Peer>,
+    watch: Option<crate::readiness::Watch>,
+    handle: smithay::reexports::calloop::LoopHandle<'static, bool>,
 }
 impl Server {
-    pub fn bind(path: &Path) -> Result<Self> {
+    pub fn bind(
+        path: &Path,
+        handle: smithay::reexports::calloop::LoopHandle<'static, bool>,
+    ) -> Result<Self> {
         Ok(Self {
+            watch: None,
+            handle,
             listener: crate::listener::LockedListener::bind(path)?,
             peers: vec![],
         })
+    }
+    pub(crate) fn deadline(&self) -> Option<Instant> {
+        self.peers
+            .iter()
+            .map(|p| p.since + Duration::from_secs(5))
+            .min()
     }
     pub fn poll(&mut self, fs: &mut impl FileSystem) -> Result<()> {
         while self.peers.len() < 16 {
             match self.listener.accept() {
                 Ok((stream, _)) => {
                     stream.set_nonblocking(true)?;
+                    let watch = crate::readiness::Watch::new(&stream, &self.handle)?;
                     self.peers.push(Peer {
+                        watch,
                         stream,
                         input: vec![],
                         output: None,
@@ -84,6 +100,16 @@ impl Server {
             }
             true
         });
+        if self.peers.len() < 16 {
+            if self.watch.is_none() {
+                self.watch = Some(crate::readiness::Watch::new(&self.listener, &self.handle)?);
+            }
+        } else {
+            self.watch = None;
+        }
+        for peer in &mut self.peers {
+            peer.watch.writable(peer.output.is_some())?;
+        }
         Ok(())
     }
 }

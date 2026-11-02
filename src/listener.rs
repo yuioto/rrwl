@@ -78,3 +78,9 @@ impl Drop for LockedListener {
         let _ = std::fs::remove_file(&self.path);
     }
 }
+
+impl std::os::fd::AsFd for LockedListener {
+    fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
+        self.listener.as_fd()
+    }
+}

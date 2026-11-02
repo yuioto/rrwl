@@ -14,6 +14,7 @@ use std::{
 };
 
 struct Peer {
+    watch: crate::readiness::Watch,
     stream: UnixStream,
     session: Session,
     input: Vec<u8>,
@@ -24,20 +25,36 @@ struct Peer {
 pub(crate) struct Server {
     listener: LockedListener,
     peers: Vec<Peer>,
+    watch: Option<crate::readiness::Watch>,
+    handle: smithay::reexports::calloop::LoopHandle<'static, bool>,
 }
 impl Server {
-    pub fn bind(path: &Path) -> Result<Self> {
+    pub fn bind(
+        path: &Path,
+        handle: smithay::reexports::calloop::LoopHandle<'static, bool>,
+    ) -> Result<Self> {
         Ok(Self {
+            watch: None,
+            handle,
             listener: LockedListener::bind(path)?,
             peers: Vec::new(),
         })
+    }
+    pub(crate) fn deadline(&self) -> Option<Instant> {
+        self.peers
+            .iter()
+            .filter(|p| !p.input.is_empty() || !p.output.is_empty())
+            .map(|p| p.progress + Duration::from_secs(5))
+            .min()
     }
     pub fn poll(&mut self, fs: &mut impl FileSystem) -> Result<()> {
         while self.peers.len() < 8 {
             match self.listener.accept() {
                 Ok((stream, _)) => {
                     stream.set_nonblocking(true)?;
+                    let watch = crate::readiness::Watch::new(&stream, &self.handle)?;
                     self.peers.push(Peer {
+                        watch,
                         stream,
                         session: Session::default(),
                         input: Vec::new(),
@@ -51,6 +68,16 @@ impl Server {
             }
         }
         self.peers.retain_mut(|peer| peer.poll(fs).unwrap_or(false));
+        if self.peers.len() < 8 {
+            if self.watch.is_none() {
+                self.watch = Some(crate::readiness::Watch::new(&self.listener, &self.handle)?);
+            }
+        } else {
+            self.watch = None;
+        }
+        for peer in &mut self.peers {
+            peer.watch.writable(!peer.output.is_empty())?;
+        }
         Ok(())
     }
 }

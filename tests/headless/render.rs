@@ -58,8 +58,14 @@ fn real_clients_render_tile_and_receive_filesystem_input() {
         surface.frame(&qh, ());
         surface.commit();
     }
-    for _ in 0..3 {
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while state.frames < 2 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "frame callback timed out"
+        );
         queue.roundtrip(&mut state).unwrap();
+        std::thread::sleep(Duration::from_millis(1));
     }
     assert_eq!(
         state.frames, 2,

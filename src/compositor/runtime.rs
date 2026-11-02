@@ -3,7 +3,6 @@ use crate::transport;
 use anyhow::{Result, ensure};
 use smithay::{
     backend::renderer::pixman::PixmanRenderer,
-    desktop::utils::send_frames_surface_tree,
     input::SeatState,
     output::{Mode, Output, PhysicalProperties, Subpixel},
     reexports::wayland_server::{Display, ListeningSocket},
@@ -18,7 +17,7 @@ use std::{
     os::unix::fs::{DirBuilderExt, MetadataExt},
     path::Path,
     sync::Arc,
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 pub fn run(runtime: &Path, socket: &Path, width: i32, height: i32) -> Result<()> {
@@ -26,10 +25,6 @@ pub fn run(runtime: &Path, socket: &Path, width: i32, height: i32) -> Result<()>
         (1..=4096).contains(&width) && (1..=4096).contains(&height),
         "output dimensions must be between 1 and 4096"
     );
-    let interrupted = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    for signal in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] {
-        signal_hook::flag::register(signal, interrupted.clone())?;
-    }
     let private = runtime.join("rrwl");
     match std::fs::DirBuilder::new().mode(0o700).create(&private) {
         Ok(()) => (),
@@ -43,11 +38,14 @@ pub fn run(runtime: &Path, socket: &Path, width: i32, height: i32) -> Result<()>
             && meta.uid() == std::fs::metadata(runtime)?.uid(),
         "rrwl runtime directory must be private and owned by runtime owner"
     );
-    let mut control = transport::Server::bind(socket)?;
+    let mut event_loop = smithay::reexports::calloop::EventLoop::<bool>::try_new()?;
+    let handle = event_loop.handle();
+    let signals = crate::readiness::Shutdown::new(&handle)?;
+    let mut control = transport::Server::bind(socket, handle.clone())?;
     let ninep_path = std::env::var_os("RRWL_9P_SOCKET")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| private.join("fs.sock"));
-    let mut ninep = crate::ninep::Server::bind(&ninep_path)?;
+    let mut ninep = crate::ninep::Server::bind(&ninep_path, handle.clone())?;
     let mut display = Display::<App>::new()?;
     let mut dh = display.handle();
     let listener = ListeningSocket::bind("wayland-rrwl")?;
@@ -98,7 +96,11 @@ pub fn run(runtime: &Path, socket: &Path, width: i32, height: i32) -> Result<()>
         "WAYLAND_DISPLAY=wayland-rrwl; RRWL_SOCKET={}",
         socket.display()
     );
-    while app.running && !interrupted.load(std::sync::atomic::Ordering::Relaxed) {
+    let _listener_watch = crate::readiness::Watch::new(&listener, &handle)?;
+    let _display_watch = crate::readiness::Watch::new(&display, &handle)?;
+    let mut frames = super::scheduling::Frames::new();
+    let mut frame_due = false;
+    while app.running && !signals.interrupted() {
         for _ in 0..32 {
             let Some(stream) = listener.accept()? else {
                 break;
@@ -108,19 +110,18 @@ pub fn run(runtime: &Path, socket: &Path, width: i32, height: i32) -> Result<()>
         display.dispatch_clients(&mut app)?;
         control.poll(&mut app)?;
         ninep.poll(&mut app)?;
-        let frame_time = app.start.elapsed();
-        for window in app.windows.iter().filter(|w| w.mapped) {
-            // Every managed surface belongs to the single virtual output.
-            send_frames_surface_tree(
-                window.surface.wl_surface(),
-                &app.output,
-                frame_time,
-                None,
-                |_, _| Some(app.output.clone()),
-            );
-        }
+        frames.update(&app, &handle, frame_due)?;
+        frame_due = false;
         display.flush_clients()?;
-        std::thread::sleep(Duration::from_millis(16));
+        if app.running {
+            let timeout = control
+                .deadline()
+                .into_iter()
+                .chain(ninep.deadline())
+                .min()
+                .map(|deadline| deadline.saturating_duration_since(Instant::now()));
+            event_loop.dispatch(timeout, &mut frame_due)?;
+        }
     }
     Ok(())
 }

@@ -18,6 +18,7 @@ mod lifecycle;
 mod protocol;
 mod render;
 mod runtime;
+mod scheduling;
 
 pub use runtime::run;
 
