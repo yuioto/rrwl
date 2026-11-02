@@ -44,6 +44,10 @@ pub fn run(runtime: &Path, socket: &Path, width: i32, height: i32) -> Result<()>
         "rrwl runtime directory must be private and owned by runtime owner"
     );
     let mut control = transport::Server::bind(socket)?;
+    let ninep_path = std::env::var_os("RRWL_9P_SOCKET")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| private.join("fs.sock"));
+    let mut ninep = crate::ninep::Server::bind(&ninep_path)?;
     let mut display = Display::<App>::new()?;
     let mut dh = display.handle();
     let listener = ListeningSocket::bind("wayland-rrwl")?;
@@ -103,6 +107,7 @@ pub fn run(runtime: &Path, socket: &Path, width: i32, height: i32) -> Result<()>
         }
         display.dispatch_clients(&mut app)?;
         control.poll(&mut app)?;
+        ninep.poll(&mut app)?;
         let frame_time = app.start.elapsed();
         for window in app.windows.iter().filter(|w| w.mapped) {
             // Every managed surface belongs to the single virtual output.

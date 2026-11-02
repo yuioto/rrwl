@@ -1,5 +1,5 @@
 pub mod compositor;
 mod listener;
-pub mod ninep;
+mod ninep;
 pub mod transport;
 pub mod vfs;

@@ -6,7 +6,7 @@ use crate::vfs::FileSystem;
 use anyhow::{Result, ensure};
 use std::collections::HashMap;
 
-pub struct Session {
+pub(super) struct Session {
     pub msize: usize,
     negotiated: bool,
     fids: HashMap<u32, Fid>,

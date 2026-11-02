@@ -12,7 +12,7 @@ fn main() -> Result<()> {
     let command = args.next().unwrap_or_else(|| "help".into());
     if command == "help" || command == "--help" {
         println!(
-            "rrwl serve [WIDTH HEIGHT]\nrrwl ls PATH\nrrwl read PATH\nrrwl write PATH [DATA] (otherwise stdin)\n\nRRWL_SOCKET overrides $XDG_RUNTIME_DIR/rrwl/control.sock.\nserve creates $XDG_RUNTIME_DIR/rrwl (0700) and wayland-rrwl."
+            "rrwl serve [WIDTH HEIGHT]\nrrwl ls PATH\nrrwl read PATH\nrrwl write PATH [DATA] (otherwise stdin)\n\nRRWL_SOCKET overrides $XDG_RUNTIME_DIR/rrwl/control.sock.\nRRWL_9P_SOCKET overrides $XDG_RUNTIME_DIR/rrwl/fs.sock.\nserve creates $XDG_RUNTIME_DIR/rrwl (0700) and wayland-rrwl."
         );
         return Ok(());
     }
