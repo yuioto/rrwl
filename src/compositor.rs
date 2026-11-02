@@ -46,7 +46,7 @@ use smithay::{
                 utils::CropRenderElement,
             },
             pixman::PixmanRenderer,
-            utils::{draw_render_elements, on_commit_buffer_handler},
+            utils::{draw_render_elements, on_commit_buffer_handler, with_renderer_surface_state},
         },
     },
     delegate_compositor, delegate_data_device, delegate_output, delegate_seat, delegate_shm,
@@ -130,6 +130,7 @@ impl CompositorHandler for App {
 
     fn commit(&mut self, surface: &WlSurface) {
         on_commit_buffer_handler::<Self>(surface);
+        self.update_mapping(surface);
     }
 }
 
@@ -161,6 +162,7 @@ struct Window {
     id: u64,
     surface: ToplevelSurface,
     rect: Rectangle<i32, smithay::utils::Logical>,
+    mapped: bool,
 }
 impl Window {
     fn origin(&self) -> smithay::utils::Point<i32, smithay::utils::Logical> {
@@ -227,44 +229,21 @@ impl XdgShellHandler for App {
         &mut self.xdg_shell_state
     }
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
-        // A horizontal tile needs at least one output pixel.
-        if self.windows.len() >= self.size.0 as usize {
-            surface.send_configure();
-            surface.send_close();
-            return;
-        }
         let id = self.next_id;
         self.next_id += 1;
-        self.output.enter(surface.wl_surface());
         self.windows.push(Window {
             id,
             surface,
             rect: Rectangle::default(),
+            mapped: false,
         });
-        self.focused = Some(id);
-        self.retile();
-        self.focus(id).expect("new window exists");
     }
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
-        let removed = self
-            .windows
-            .iter()
-            .find(|w| w.surface == surface)
-            .map(|w| w.id);
-        self.windows.retain(|w| w.surface != surface);
-        if self.focused == removed {
-            self.focused = self.windows.last().map(|w| w.id);
-            if let Some(id) = self.focused {
-                let _ = self.focus(id);
-            } else {
-                self.seat.get_keyboard().unwrap().set_focus(
-                    self,
-                    None,
-                    SERIAL_COUNTER.next_serial(),
-                );
-            }
-        }
-        self.retile();
+        let Some(index) = self.windows.iter().position(|w| w.surface == surface) else {
+            return;
+        };
+        self.unmap(index);
+        self.windows.remove(index);
     }
     // The minimal desktop explicitly dismisses popups instead of leaving clients waiting.
     fn new_popup(&mut self, surface: PopupSurface, _: PositionerState) {
@@ -287,9 +266,82 @@ fn tiles(width: i32, height: i32, count: usize) -> Vec<Rectangle<i32, smithay::u
 }
 
 impl App {
+    fn update_mapping(&mut self, surface: &WlSurface) {
+        let Some(index) = self
+            .windows
+            .iter()
+            .position(|w| w.surface.wl_surface() == surface)
+        else {
+            return;
+        };
+        let has_buffer =
+            with_renderer_surface_state(surface, |state| state.buffer().is_some()).unwrap_or(false);
+        if self.windows[index].mapped && !has_buffer {
+            self.unmap(index);
+            // Remapping requires a new bufferless commit/configure handshake.
+            return;
+        }
+        if !self.windows[index].mapped && has_buffer {
+            let count = self.windows.iter().filter(|w| w.mapped).count();
+            if count >= self.size.0 as usize {
+                self.windows[index].surface.send_close();
+                return;
+            }
+            self.windows[index].mapped = true;
+            self.output.enter(surface);
+            self.focus(self.windows[index].id)
+                .expect("mapped window exists");
+            self.retile();
+        } else if !has_buffer && !self.windows[index].surface.is_initial_configure_sent() {
+            let count = self.windows.iter().filter(|w| w.mapped).count() + 1;
+            self.windows[index].surface.with_pending_state(|state| {
+                state.size = Some(((self.size.0 / count as i32).max(1), self.size.1).into());
+                state.states.unset(xdg_toplevel::State::Activated);
+            });
+            self.windows[index].surface.send_configure();
+        }
+    }
+    fn unmap(&mut self, index: usize) {
+        let window = &mut self.windows[index];
+        if !window.mapped {
+            return;
+        }
+        window.mapped = false;
+        window.rect = Rectangle::default();
+        self.output.leave(window.surface.wl_surface());
+        let id = window.id;
+        if self.pointer_window == Some(id) {
+            let pointer = self.seat.get_pointer().unwrap();
+            pointer.motion(
+                self,
+                None,
+                &MotionEvent {
+                    location: pointer.current_location(),
+                    serial: SERIAL_COUNTER.next_serial(),
+                    time: self.start.elapsed().as_millis() as u32,
+                },
+            );
+            pointer.frame(self);
+            self.pointer_window = None;
+        }
+        if self.focused == Some(id) {
+            self.focused = None;
+            if let Some(next) = self.windows.iter().rev().find(|w| w.mapped).map(|w| w.id) {
+                self.focus(next).expect("mapped window exists");
+            } else {
+                self.seat.get_keyboard().unwrap().set_focus(
+                    self,
+                    None,
+                    SERIAL_COUNTER.next_serial(),
+                );
+            }
+        }
+        self.retile();
+    }
     fn retile(&mut self) {
-        let rects = tiles(self.size.0, self.size.1, self.windows.len());
-        for (w, rect) in self.windows.iter_mut().zip(rects) {
+        let count = self.windows.iter().filter(|w| w.mapped).count();
+        let rects = tiles(self.size.0, self.size.1, count);
+        for (w, rect) in self.windows.iter_mut().filter(|w| w.mapped).zip(rects) {
             w.rect = rect;
             w.surface.with_pending_state(|state| {
                 state.size = Some(rect.size);
@@ -303,7 +355,7 @@ impl App {
                     state.states.unset(xdg_toplevel::State::Activated);
                 }
             });
-            w.surface.send_configure();
+            w.surface.send_pending_configure();
         }
     }
     fn window(&self, id: u64) -> Result<&Window> {
@@ -313,6 +365,7 @@ impl App {
             .ok_or_else(|| anyhow::anyhow!("window {id} does not exist"))
     }
     fn focus(&mut self, id: u64) -> Result<()> {
+        ensure!(self.window(id)?.mapped, "window {id} is not mapped");
         let surface = self.window(id)?.surface.wl_surface().clone();
         let changed = self.focused != Some(id);
         self.focused = Some(id);
@@ -328,6 +381,7 @@ impl App {
     }
     fn input(&mut self, id: u64, input: Input) -> Result<()> {
         let w = self.window(id)?;
+        ensure!(w.mapped, "window {id} is not mapped");
         let surface = w.surface.wl_surface().clone();
         let rect = w.rect;
         let origin = w.origin();
@@ -424,6 +478,7 @@ impl App {
             .windows
             .iter()
             .rev()
+            .filter(|w| w.mapped)
             .flat_map(|w| {
                 let elements: Vec<WaylandSurfaceRenderElement<PixmanRenderer>> =
                     render_elements_from_surface_tree(
@@ -490,9 +545,10 @@ impl FileSystem for App {
                 let w = self.window(id.parse()?)?;
                 match *file {
                     "info" => Ok(serde_json::to_vec(
-                        &serde_json::json!({"id": w.id, "title": w.metadata().0, "app_id": w.metadata().1, "x": w.rect.loc.x, "y": w.rect.loc.y, "width": w.rect.size.w, "height": w.rect.size.h, "focused": self.focused == Some(w.id)}),
+                        &serde_json::json!({"id": w.id, "mapped": w.mapped, "title": w.metadata().0, "app_id": w.metadata().1, "x": w.rect.loc.x, "y": w.rect.loc.y, "width": w.rect.size.w, "height": w.rect.size.h, "focused": self.focused == Some(w.id)}),
                     )?),
                     "frame.ppm" => {
+                        ensure!(w.mapped, "window is not mapped");
                         let rect = w.rect;
                         self.screenshot(Some(rect))
                     }
@@ -607,7 +663,7 @@ pub fn run(runtime: &Path, socket: &Path, width: i32, height: i32) -> Result<()>
         display.dispatch_clients(&mut app)?;
         control.poll(&mut app)?;
         let frame_time = app.start.elapsed();
-        for window in &app.windows {
+        for window in app.windows.iter().filter(|w| w.mapped) {
             // Every managed surface belongs to the single virtual output.
             send_frames_surface_tree(
                 window.surface.wl_surface(),

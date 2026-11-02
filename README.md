@@ -25,7 +25,7 @@ export WAYLAND_DISPLAY=wayland-rrwl
 ./target/release/rrwl read /output/frame.ppm > desktop.ppm
 ```
 
-Each output dimension must be between 1 and 4096 pixels. The default is 1280 by 720. Once the window count reaches the output width, new windows receive a close request so every tile remains at least one pixel wide. Applications still need their own fonts, runtime dependencies, and software rendering support. Compatibility with every desktop toolkit is not guaranteed.
+Each output dimension must be between 1 and 4096 pixels. The default is 1280 by 720. Once the mapped window count reaches the output width, additional windows trying to map receive a close request so every tile remains at least one pixel wide. Applications still need their own fonts, runtime dependencies, and software rendering support. Compatibility with every desktop toolkit is not guaranteed.
 
 ## Filesystem abstraction
 
@@ -40,7 +40,7 @@ Each output dimension must be between 1 and 4096 pixels. The default is 1280 by 
 | `/output/frame.ppm` | read | Binary P6 PPM of the composed output |
 | `/windows` | list | Current toplevel IDs; increasing and never reused within a run |
 | `/windows/ID` | list | Window directory |
-| `/windows/ID/info` | read | JSON: ID, title, app_id, tile geometry, focus |
+| `/windows/ID/info` | read | JSON: ID, title, app_id, mapped state, tile geometry, focus |
 | `/windows/ID/ctl` | write | `focus` or `close` (request client shutdown) |
 | `/windows/ID/input` | write | One keyboard or pointer event |
 | `/windows/ID/frame.ppm` | read | Composed image of the window's tile |
@@ -94,7 +94,7 @@ This provides remote file operations and screenshots, not real-time video or Way
 - xdg toplevels and subsurfaces are supported. Popups are explicitly dismissed; menus and tooltips are unavailable.
 - Keyboard and pointer input only. No touch, IME, clipboard file interface, gestures, or virtual device protocols.
 - Software frames use `wl_shm`. No linux-dmabuf advertisement, Xwayland, GPU rendering, audio, video encoding, or native network service.
-- Namespace entries follow the toplevel lifecycle. Windows without committed content and unmapped windows retain their tiles.
+- Namespace entries follow the toplevel lifecycle, while only mapped windows occupy tiles. Unmapped windows retain their IDs with `mapped: false` and zero-sized geometry; input, focus, and screenshot requests fail until they remap. Closing or unmapping the focused window focuses the last remaining mapped window.
 - This prototype targets trusted local applications. Resource isolation against malicious Wayland clients and comprehensive desktop compatibility testing are not provided.
 
 ## Validation

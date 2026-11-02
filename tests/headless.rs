@@ -25,6 +25,7 @@ struct State {
     buttons: usize,
     axes: usize,
     frames: usize,
+    paused: std::collections::HashSet<usize>,
 }
 impl Dispatch<wl_registry::WlRegistry, ()> for State {
     fn event(
@@ -94,6 +95,9 @@ impl Dispatch<xdg_surface::XdgSurface, usize> for State {
     ) {
         if let xdg_surface::Event::Configure { serial } = event {
             xdg.ack_configure(serial);
+            if s.paused.contains(i) {
+                return;
+            }
             let (w, h) = s.sizes[*i];
             assert!(w > 0 && h > 0);
             let color: u32 = if *i == 0 { 0xffff0000 } else { 0xff00ff00 };
@@ -467,6 +471,100 @@ fn startup_preserves_existing_files_and_legacy_listeners() {
             serde_json::json!({"op":"write","path":"/ctl","data":"quit"})
         )
         .0,
+        0
+    );
+    wait_exit(&mut server);
+}
+
+#[test]
+fn unmapped_windows_release_tiles_and_can_remap() {
+    let runtime = tempfile::tempdir().unwrap();
+    let mut server = start_server(runtime.path());
+    let stream = UnixStream::connect(runtime.path().join("wayland-rrwl")).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let connection = Connection::from_socket(stream).unwrap();
+    let mut queue = connection.new_event_queue();
+    let qh = queue.handle();
+    connection.display().get_registry(&qh, ());
+    let mut state = State::default();
+    queue.roundtrip(&mut state).unwrap();
+    let req = |value| request(runtime.path(), value);
+    let info = |id| {
+        let (status, bytes) =
+            req(serde_json::json!({"op":"read","path":format!("/windows/{id}/info")}));
+        assert_eq!(status, 0);
+        serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()
+    };
+    let mut windows = vec![];
+    state.paused.insert(1);
+    for i in 0..2 {
+        let surface = state.compositor.as_ref().unwrap().create_surface(&qh, ());
+        let xdg = state.wm.as_ref().unwrap().get_xdg_surface(&surface, &qh, i);
+        let top = xdg.get_toplevel(&qh, i);
+        state.sizes.push((0, 0));
+        state.surfaces.push(surface.clone());
+        surface.commit();
+        windows.push((top, xdg));
+    }
+    for _ in 0..5 {
+        queue.roundtrip(&mut state).unwrap();
+    }
+    assert_eq!(info(1)["width"], 128);
+    assert_eq!(info(2)["mapped"], false);
+    for (file, data) in [("input", "key 30 down"), ("ctl", "focus")] {
+        assert_eq!(
+            req(serde_json::json!({"op":"write","path":format!("/windows/2/{file}"),"data":data}))
+                .0,
+            1
+        );
+    }
+    assert_eq!(
+        req(serde_json::json!({"op":"read","path":"/windows/2/frame.ppm"})).0,
+        1
+    );
+    // Destroying a never-mapped toplevel must not change the mapped window's focus.
+    windows[1].0.destroy();
+    windows[1].1.destroy();
+    state.surfaces[1].destroy();
+    queue.roundtrip(&mut state).unwrap();
+    assert_eq!(info(1)["focused"], true);
+
+    // Unmap the last visible window, then complete a fresh handshake on the same ID.
+    state.paused.insert(0);
+    state.surfaces[0].attach(None, 0, 0);
+    state.surfaces[0].commit();
+    for _ in 0..3 {
+        queue.roundtrip(&mut state).unwrap();
+    }
+    assert_eq!(info(1)["mapped"], false);
+    assert_eq!(info(1)["width"], 0);
+    assert_eq!(info(1)["focused"], false);
+    state.paused.remove(&0);
+    state.surfaces[0].commit();
+    for _ in 0..5 {
+        queue.roundtrip(&mut state).unwrap();
+    }
+    assert_eq!(info(1)["mapped"], true);
+    assert_eq!(info(1)["focused"], true);
+    assert_eq!(info(1)["width"], 128);
+    assert_eq!(
+        req(serde_json::json!({"op":"read","path":"/windows/1/frame.ppm"})).0,
+        0
+    );
+    drop(queue);
+    drop(connection);
+    // Disconnect removes all toplevels, even without explicit destroy requests.
+    let start = Instant::now();
+    loop {
+        if req(serde_json::json!({"op":"list","path":"/windows"})).1 == b"\n" {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(3));
+    }
+    assert_eq!(
+        req(serde_json::json!({"op":"write","path":"/ctl","data":"quit"})).0,
         0
     );
     wait_exit(&mut server);
