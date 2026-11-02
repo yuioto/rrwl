@@ -177,6 +177,12 @@ impl Session {
                 body.extend(stat);
                 125
             }
+            Request::Truncate(fid) => {
+                let meta = self.fid(fid)?.metadata(fs)?;
+                ensure!(meta.writable && !meta.directory, "permission denied");
+                // Command files store no contents, just as with OWRITE|OTRUNC.
+                127
+            }
             Request::Version(..) => unreachable!(),
         };
         Ok((kind, body))

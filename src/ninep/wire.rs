@@ -14,6 +14,7 @@ pub(super) enum Request {
     Write(u32, u64, Vec<u8>),
     Clunk(u32),
     Stat(u32),
+    Truncate(u32),
 }
 struct Decoder<'a>(&'a [u8]);
 impl<'a> Decoder<'a> {
@@ -65,6 +66,29 @@ impl Request {
             }
             120 => Self::Clunk(d.word()?),
             124 => Self::Stat(d.word()?),
+            126 => {
+                let fid = d.word()?;
+                let size = d.short()? as usize;
+                let mut stat = Decoder(d.take(size)?);
+                ensure!(stat.short()? as usize == size - 2, "invalid stat size");
+                // Only length may change: type, dev, qid, mode and times use sentinels.
+                ensure!(
+                    stat.take(31)?.iter().all(|&b| b == 255),
+                    "metadata changes are unsupported"
+                );
+                ensure!(
+                    stat.long()? == 0,
+                    "only zero-length truncation is supported"
+                );
+                for _ in 0..4 {
+                    ensure!(
+                        stat.string()?.is_empty(),
+                        "metadata changes are unsupported"
+                    );
+                }
+                ensure!(stat.0.is_empty(), "trailing stat data");
+                Self::Truncate(fid)
+            }
             _ => bail!("unsupported 9P operation"),
         };
         ensure!(d.0.is_empty(), "trailing message data");

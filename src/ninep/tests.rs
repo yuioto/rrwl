@@ -165,3 +165,37 @@ fn version_reset_and_fid_limits_release_session_resources() {
     fs.data = "x".repeat(1000);
     assert!(read(&mut s, &mut fs, 1, 0, u32::MAX).len() <= 256);
 }
+
+#[test]
+fn wstat_only_truncates_command_files_without_changing_metadata() {
+    let (mut session, mut fs) = fixture();
+    walk(&mut session, &mut fs, 1, &["ctl"]);
+    walk(&mut session, &mut fs, 2, &["data"]);
+    let body = |fid| {
+        let mut data = words(&[fid]);
+        data.extend_from_slice(&49u16.to_le_bytes());
+        data.extend_from_slice(&47u16.to_le_bytes());
+        data.extend_from_slice(&[255; 31]);
+        data.extend_from_slice(&[0; 16]); // Zero length and four empty strings.
+        data
+    };
+    assert_eq!(call(&mut session, &mut fs, 126, body(1))[4], 127);
+    assert_eq!(fs.data, "original");
+    for fid in [0, 2, 99] {
+        assert_eq!(call(&mut session, &mut fs, 126, body(fid))[4], 107);
+    }
+    for offset in [6, 8, 14, 27, 31, 35, 39, 47] {
+        let mut invalid = body(1);
+        invalid[offset] ^= 1;
+        assert_eq!(call(&mut session, &mut fs, 126, invalid)[4], 107);
+    }
+    for length in 0..body(1).len() {
+        assert_eq!(
+            call(&mut session, &mut fs, 126, body(1)[..length].to_vec())[4],
+            107
+        );
+    }
+    let mut trailing = body(1);
+    trailing.push(0);
+    assert_eq!(call(&mut session, &mut fs, 126, trailing)[4], 107);
+}
