@@ -29,7 +29,7 @@ Each output dimension must be between 1 and 4096 pixels. The default is 1280 by 
 
 ## Filesystem abstraction
 
-`src/vfs.rs` defines the transport-independent `FileSystem` trait with `list`, `read`, and `write` operations. The paths below form a virtual namespace, **not actual directories on the host filesystem**. Access them with `rrwl ls/read/write`. POSIX mounts, FUSE, 9P, open/seek, and file watching are not implemented.
+`src/vfs.rs` defines the transport-independent `FileSystem` trait with `list`, `read`, and `write` operations. The paths below form a virtual namespace, **not actual directories on the host filesystem**. Access them with `rrwl ls/read/write`. The same namespace is also available through the 9P2000 service described below. A built-in POSIX/FUSE mount helper and file watching are not implemented.
 
 | Path | Operation | Content |
 | --- | --- | --- |
@@ -86,7 +86,25 @@ printf 'key 30 down\n' | ssh host 'XDG_RUNTIME_DIR=/run/user/1000 /path/to/rrwl 
 printf 'key 30 up\n' | ssh host 'XDG_RUNTIME_DIR=/run/user/1000 /path/to/rrwl write /windows/1/input'
 ```
 
-This provides remote file operations and screenshots, not real-time video or Wayland socket forwarding. FUSE or 9P adapters can be added to the same filesystem abstraction later.
+This provides remote file operations and screenshots, not real-time video or Wayland socket forwarding. The 9P2000 adapter below exposes file operations directly to compatible clients; a FUSE adapter can be added later.
+
+### 9P2000 service
+
+The compositor also serves the same namespace over a local Unix socket using a minimal 9P2000 protocol. The default path is `$XDG_RUNTIME_DIR/rrwl/fs.sock`; `RRWL_9P_SOCKET` overrides it. The socket is private to the runtime owner and is suitable for SSH forwarding.
+
+The implementation supports `Tversion`, `Tattach`, `Twalk`, `Topen`, `Tread`, `Twrite`, `Tstat`, `Tclunk`, and `Tflush`. Authentication fids, alternate trees, create/remove/wstat operations, and 9P2000.L extensions are unsupported. Pipelined requests are processed in wire order; flush acknowledges that preceding requests have already completed. Directory reads return encoded 9P stat entries. Regular files are snapshotted at `Topen`, so multiple reads see one consistent frame. Snapshots are bounded to 64 MiB total per session, with at most 128 fids, eight sessions, and a negotiated message size of 256–65536 bytes. Idle sessions remain open; stalled partial requests and responses time out after five seconds without progress.
+
+A fid is invalidated when its window disappears. Only canonical paths in the existing virtual namespace are available. `/ctl` and window control/input files are write-only; `/output/info`, window info, and PPM files are read-only. Command writes must be UTF-8 and start at offset zero. `OREAD`, `OWRITE`, and `OWRITE|OTRUNC` are supported; truncating command files is a no-op. Open a new fid to issue another command when a client advances its write offset. Use a 9P2000-capable mount adapter with caching disabled; a kernel mount has not been validated in this environment.
+
+For remote use, forward the socket over SSH and connect a 9P client to the forwarded Unix socket:
+
+```sh
+ssh -L /tmp/rrwl-fs.sock:/run/user/1000/rrwl/fs.sock host
+# With the 9p command from plan9port installed:
+9p -a unix!/tmp/rrwl-fs.sock ls /
+9p -a unix!/tmp/rrwl-fs.sock read output/frame.ppm > remote.ppm
+printf 'motion 20 30\n' | 9p -a unix!/tmp/rrwl-fs.sock write windows/1/input
+```
 
 ## Current limitations
 
@@ -106,6 +124,8 @@ cargo clippy --all-targets -- -D warnings
 ```
 
 Integration tests start a real headless server and wayland-client clients, submit shared-memory frames, and check two-window tiling, screenshot pixels with geometry offsets, keyboard and pointer events, invalid paths and input, retiling after window destruction, and shutdown cleanup. They also cover signal handling, restart recovery, and preservation of existing files and active listeners. Tests require permission to create local Unix sockets.
+
+The 9P adapter also has wire-level unit tests and socket tests against real Wayland windows. Interoperability was checked with `9fans.net/go/plan9/client` v0.0.7 (attach, walk, stat, directory/image reads, permissions, and command writes); this external client is not a project dependency.
 
 ## License
 
