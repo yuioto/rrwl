@@ -7,3 +7,6 @@ mod render;
 
 #[path = "headless/mount.rs"]
 mod mount;
+
+#[path = "headless/scheduling.rs"]
+mod scheduling;
