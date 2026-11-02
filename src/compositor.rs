@@ -1,0 +1,394 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+/*
+ * rrwl is offered under MIT OR Apache-2.0; see the repository license files.
+ * Protocol handler scaffolding was adapted from Smithay 0.7.0's
+ * examples/minimal.rs. Its original MIT notice is retained below and must
+ * accompany distributions under either project license. This does not
+ * represent an Apache-2.0 grant from the original Smithay authors.
+ *
+ * MIT License
+ *
+ * Copyright (c) 2017 Victor Berger and Victoria Brekenfeld
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
+
+use anyhow::{Result, ensure};
+use smithay::{
+    backend::renderer::utils::on_commit_buffer_handler,
+    delegate_compositor, delegate_data_device, delegate_output, delegate_seat, delegate_shm,
+    delegate_xdg_shell,
+    desktop::utils::send_frames_surface_tree,
+    input::{Seat, SeatHandler, SeatState},
+    output::{Mode, Output, PhysicalProperties, Subpixel},
+    reexports::{
+        wayland_protocols::xdg::shell::server::xdg_toplevel,
+        wayland_server::{self, Display, protocol::wl_seat},
+    },
+    utils::{Rectangle, SERIAL_COUNTER, Serial, Transform},
+    wayland::{
+        buffer::BufferHandler,
+        compositor::{CompositorClientState, CompositorHandler, CompositorState},
+        output::OutputHandler,
+        selection::{
+            SelectionHandler,
+            data_device::{
+                ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler,
+            },
+        },
+        shell::xdg::{
+            PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
+        },
+        shm::{ShmHandler, ShmState},
+    },
+};
+use std::{
+    os::{
+        fd::OwnedFd,
+        unix::fs::{DirBuilderExt, MetadataExt},
+    },
+    path::Path,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use wayland_server::{
+    Client, ListeningSocket,
+    backend::{ClientData, ClientId, DisconnectReason},
+    protocol::{wl_buffer, wl_surface::WlSurface},
+};
+
+impl BufferHandler for App {
+    fn buffer_destroyed(&mut self, _: &wl_buffer::WlBuffer) {}
+}
+impl OutputHandler for App {}
+delegate_output!(App);
+
+impl SelectionHandler for App {
+    type SelectionUserData = ();
+}
+
+impl DataDeviceHandler for App {
+    fn data_device_state(&self) -> &DataDeviceState {
+        &self.data_device_state
+    }
+}
+
+impl ClientDndGrabHandler for App {}
+impl ServerDndGrabHandler for App {
+    fn send(&mut self, _mime_type: String, _fd: OwnedFd, _seat: Seat<Self>) {}
+}
+
+impl CompositorHandler for App {
+    fn compositor_state(&mut self) -> &mut CompositorState {
+        &mut self.compositor_state
+    }
+
+    fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
+        &client.get_data::<ClientState>().unwrap().compositor_state
+    }
+
+    fn commit(&mut self, surface: &WlSurface) {
+        on_commit_buffer_handler::<Self>(surface);
+    }
+}
+
+impl ShmHandler for App {
+    fn shm_state(&self) -> &ShmState {
+        &self.shm_state
+    }
+}
+
+impl SeatHandler for App {
+    type KeyboardFocus = WlSurface;
+    type PointerFocus = WlSurface;
+    type TouchFocus = WlSurface;
+
+    fn seat_state(&mut self) -> &mut SeatState<Self> {
+        &mut self.seat_state
+    }
+
+    fn focus_changed(&mut self, _seat: &Seat<Self>, _focused: Option<&WlSurface>) {}
+    fn cursor_image(
+        &mut self,
+        _seat: &Seat<Self>,
+        _image: smithay::input::pointer::CursorImageStatus,
+    ) {
+    }
+}
+
+struct Window {
+    id: u64,
+    surface: ToplevelSurface,
+    rect: Rectangle<i32, smithay::utils::Logical>,
+}
+impl Window {}
+struct App {
+    compositor_state: CompositorState,
+    xdg_shell_state: XdgShellState,
+    shm_state: ShmState,
+    seat_state: SeatState<Self>,
+    data_device_state: DataDeviceState,
+    seat: Seat<Self>,
+    output: Output,
+    windows: Vec<Window>,
+    next_id: u64,
+    focused: Option<u64>,
+    size: (i32, i32),
+    start: Instant,
+    running: bool,
+}
+
+#[derive(Default)]
+struct ClientState {
+    compositor_state: CompositorClientState,
+}
+impl ClientData for ClientState {
+    fn initialized(&self, _client_id: ClientId) {}
+
+    fn disconnected(&self, _client_id: ClientId, _reason: DisconnectReason) {}
+}
+
+// Macros used to delegate protocol handling to types in the app state.
+delegate_xdg_shell!(App);
+delegate_compositor!(App);
+delegate_shm!(App);
+delegate_seat!(App);
+delegate_data_device!(App);
+
+impl XdgShellHandler for App {
+    fn xdg_shell_state(&mut self) -> &mut XdgShellState {
+        &mut self.xdg_shell_state
+    }
+    fn new_toplevel(&mut self, surface: ToplevelSurface) {
+        // A horizontal tile needs at least one output pixel.
+        if self.windows.len() >= self.size.0 as usize {
+            surface.send_configure();
+            surface.send_close();
+            return;
+        }
+        let id = self.next_id;
+        self.next_id += 1;
+        self.output.enter(surface.wl_surface());
+        self.windows.push(Window {
+            id,
+            surface,
+            rect: Rectangle::default(),
+        });
+        self.focused = Some(id);
+        self.retile();
+        self.focus(id).expect("new window exists");
+    }
+    fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
+        let removed = self
+            .windows
+            .iter()
+            .find(|w| w.surface == surface)
+            .map(|w| w.id);
+        self.windows.retain(|w| w.surface != surface);
+        if self.focused == removed {
+            self.focused = self.windows.last().map(|w| w.id);
+            if let Some(id) = self.focused {
+                let _ = self.focus(id);
+            } else {
+                self.seat.get_keyboard().unwrap().set_focus(
+                    self,
+                    None,
+                    SERIAL_COUNTER.next_serial(),
+                );
+            }
+        }
+        self.retile();
+    }
+    // The minimal desktop explicitly dismisses popups instead of leaving clients waiting.
+    fn new_popup(&mut self, surface: PopupSurface, _: PositionerState) {
+        surface.send_popup_done();
+    }
+    fn grab(&mut self, _: PopupSurface, _: wl_seat::WlSeat, _: Serial) {}
+    fn reposition_request(&mut self, surface: PopupSurface, _: PositionerState, _: u32) {
+        surface.send_popup_done();
+    }
+}
+
+fn tiles(width: i32, height: i32, count: usize) -> Vec<Rectangle<i32, smithay::utils::Logical>> {
+    (0..count)
+        .map(|i| {
+            let x = (i as i64 * width as i64 / count as i64) as i32;
+            let end = ((i + 1) as i64 * width as i64 / count as i64) as i32;
+            Rectangle::new((x, 0).into(), ((end - x).max(1), height).into())
+        })
+        .collect()
+}
+
+impl App {
+    fn retile(&mut self) {
+        let rects = tiles(self.size.0, self.size.1, self.windows.len());
+        for (w, rect) in self.windows.iter_mut().zip(rects) {
+            w.rect = rect;
+            w.surface.with_pending_state(|state| {
+                state.size = Some(rect.size);
+                state.states.set(xdg_toplevel::State::TiledLeft);
+                state.states.set(xdg_toplevel::State::TiledRight);
+                state.states.set(xdg_toplevel::State::TiledTop);
+                state.states.set(xdg_toplevel::State::TiledBottom);
+                if Some(w.id) == self.focused {
+                    state.states.set(xdg_toplevel::State::Activated);
+                } else {
+                    state.states.unset(xdg_toplevel::State::Activated);
+                }
+            });
+            w.surface.send_configure();
+        }
+    }
+    fn window(&self, id: u64) -> Result<&Window> {
+        self.windows
+            .iter()
+            .find(|w| w.id == id)
+            .ok_or_else(|| anyhow::anyhow!("window {id} does not exist"))
+    }
+    fn focus(&mut self, id: u64) -> Result<()> {
+        let surface = self.window(id)?.surface.wl_surface().clone();
+        let changed = self.focused != Some(id);
+        self.focused = Some(id);
+        self.seat.get_keyboard().unwrap().set_focus(
+            self,
+            Some(surface),
+            SERIAL_COUNTER.next_serial(),
+        );
+        if changed {
+            self.retile();
+        }
+        Ok(())
+    }
+}
+
+pub fn run(runtime: &Path, socket: &Path, width: i32, height: i32) -> Result<()> {
+    ensure!(
+        (1..=4096).contains(&width) && (1..=4096).contains(&height),
+        "output dimensions must be between 1 and 4096"
+    );
+    let interrupted = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    for signal in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] {
+        signal_hook::flag::register(signal, interrupted.clone())?;
+    }
+    let private = runtime.join("rrwl");
+    match std::fs::DirBuilder::new().mode(0o700).create(&private) {
+        Ok(()) => (),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
+        Err(e) => return Err(e.into()),
+    }
+    let meta = std::fs::symlink_metadata(&private)?;
+    ensure!(
+        meta.is_dir()
+            && meta.mode() & 0o077 == 0
+            && meta.uid() == std::fs::metadata(runtime)?.uid(),
+        "rrwl runtime directory must be private and owned by runtime owner"
+    );
+
+    let mut display = Display::<App>::new()?;
+    let mut dh = display.handle();
+    let listener = ListeningSocket::bind("wayland-rrwl")?;
+    let output = Output::new(
+        "headless-0".into(),
+        PhysicalProperties {
+            size: (0, 0).into(),
+            subpixel: Subpixel::Unknown,
+            make: "rrwl".into(),
+            model: "headless".into(),
+        },
+    );
+    output.create_global::<App>(&dh);
+    let mode = Mode {
+        size: (width, height).into(),
+        refresh: 60000,
+    };
+    output.change_current_state(
+        Some(mode),
+        Some(Transform::Normal),
+        None,
+        Some((0, 0).into()),
+    );
+    output.set_preferred(mode);
+    let mut seat_state = SeatState::new();
+    let mut seat = seat_state.new_wl_seat(&dh, "filesystem");
+    seat.add_keyboard(Default::default(), 200, 25)?;
+    seat.add_pointer();
+    let mut app = App {
+        compositor_state: CompositorState::new::<App>(&dh),
+        xdg_shell_state: XdgShellState::new::<App>(&dh),
+        shm_state: ShmState::new::<App>(&dh, vec![]),
+        data_device_state: DataDeviceState::new::<App>(&dh),
+        seat_state,
+        seat,
+        output,
+        windows: vec![],
+        next_id: 1,
+        focused: None,
+        size: (width, height),
+        start: Instant::now(),
+        running: true,
+    };
+    eprintln!(
+        "WAYLAND_DISPLAY=wayland-rrwl; RRWL_SOCKET={}",
+        socket.display()
+    );
+    while app.running && !interrupted.load(std::sync::atomic::Ordering::Relaxed) {
+        for _ in 0..32 {
+            let Some(stream) = listener.accept()? else {
+                break;
+            };
+            dh.insert_client(stream, Arc::new(ClientState::default()))?;
+        }
+        display.dispatch_clients(&mut app)?;
+
+        let frame_time = app.start.elapsed();
+        for window in &app.windows {
+            // Every managed surface belongs to the single virtual output.
+            send_frames_surface_tree(
+                window.surface.wl_surface(),
+                &app.output,
+                frame_time,
+                None,
+                |_, _| Some(app.output.clone()),
+            );
+        }
+        display.flush_clients()?;
+        std::thread::sleep(Duration::from_millis(16));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn tiles_cover_output_without_gaps() {
+        for n in 1..20 {
+            let rects = tiles(1280, 720, n);
+            assert_eq!(rects.first().unwrap().loc.x, 0);
+            assert_eq!(
+                (rects.last().unwrap().loc.x + rects.last().unwrap().size.w),
+                1280
+            );
+            for pair in rects.windows(2) {
+                assert_eq!((pair[0].loc.x + pair[0].size.w), pair[1].loc.x);
+            }
+        }
+        assert!(tiles(1280, 720, 0).is_empty());
+    }
+}
