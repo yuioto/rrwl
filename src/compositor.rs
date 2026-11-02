@@ -29,9 +29,25 @@
  * SOFTWARE.
  */
 
-use anyhow::{Result, ensure};
+use crate::{
+    transport,
+    vfs::{FileSystem, components},
+};
+use anyhow::{Result, bail, ensure};
 use smithay::{
-    backend::renderer::utils::on_commit_buffer_handler,
+    backend::{
+        allocator::Fourcc,
+        renderer::{
+            Bind, Color32F, ExportMem, Frame, Offscreen, Renderer,
+            element::{
+                Kind,
+                surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
+                utils::CropRenderElement,
+            },
+            pixman::PixmanRenderer,
+            utils::{draw_render_elements, on_commit_buffer_handler},
+        },
+    },
     delegate_compositor, delegate_data_device, delegate_output, delegate_seat, delegate_shm,
     delegate_xdg_shell,
     desktop::utils::send_frames_surface_tree,
@@ -44,7 +60,7 @@ use smithay::{
     utils::{Rectangle, SERIAL_COUNTER, Serial, Transform},
     wayland::{
         buffer::BufferHandler,
-        compositor::{CompositorClientState, CompositorHandler, CompositorState},
+        compositor::{CompositorClientState, CompositorHandler, CompositorState, with_states},
         output::OutputHandler,
         selection::{
             SelectionHandler,
@@ -53,7 +69,8 @@ use smithay::{
             },
         },
         shell::xdg::{
-            PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
+            PopupSurface, PositionerState, SurfaceCachedState, ToplevelSurface, XdgShellHandler,
+            XdgShellState, XdgToplevelSurfaceData,
         },
         shm::{ShmHandler, ShmState},
     },
@@ -137,7 +154,31 @@ struct Window {
     surface: ToplevelSurface,
     rect: Rectangle<i32, smithay::utils::Logical>,
 }
-impl Window {}
+impl Window {
+    fn origin(&self) -> smithay::utils::Point<i32, smithay::utils::Logical> {
+        let offset = with_states(self.surface.wl_surface(), |states| {
+            states
+                .cached_state
+                .get::<SurfaceCachedState>()
+                .current()
+                .geometry
+                .map(|g| g.loc)
+                .unwrap_or_default()
+        });
+        self.rect.loc - offset
+    }
+    fn metadata(&self) -> (Option<String>, Option<String>) {
+        with_states(self.surface.wl_surface(), |states| {
+            let attributes = states
+                .data_map
+                .get::<XdgToplevelSurfaceData>()
+                .unwrap()
+                .lock()
+                .unwrap();
+            (attributes.title.clone(), attributes.app_id.clone())
+        })
+    }
+}
 struct App {
     compositor_state: CompositorState,
     xdg_shell_state: XdgShellState,
@@ -152,6 +193,7 @@ struct App {
     size: (i32, i32),
     start: Instant,
     running: bool,
+    renderer: PixmanRenderer,
 }
 
 #[derive(Default)]
@@ -275,6 +317,97 @@ impl App {
         }
         Ok(())
     }
+
+    fn screenshot(
+        &mut self,
+        crop: Option<Rectangle<i32, smithay::utils::Logical>>,
+    ) -> Result<Vec<u8>> {
+        let size = self.size.into();
+        let mut image = self.renderer.create_buffer(Fourcc::Argb8888, size)?;
+        let mut target = self.renderer.bind(&mut image)?;
+        let elements = self
+            .windows
+            .iter()
+            .rev()
+            .flat_map(|w| {
+                let elements: Vec<WaylandSurfaceRenderElement<PixmanRenderer>> =
+                    render_elements_from_surface_tree(
+                        &mut self.renderer,
+                        w.surface.wl_surface(),
+                        w.origin().to_physical_precise_round(1.0),
+                        1.0,
+                        1.0,
+                        Kind::Unspecified,
+                    );
+                elements.into_iter().filter_map(|e| {
+                    CropRenderElement::from_element(e, 1.0, w.rect.to_physical_precise_round(1.0))
+                })
+            })
+            .collect::<Vec<_>>();
+        let damage = Rectangle::from_size(self.size.into());
+        let mut frame = self
+            .renderer
+            .render(&mut target, self.size.into(), Transform::Normal)?;
+        frame.clear(Color32F::new(0.08, 0.08, 0.08, 1.0), &[damage])?;
+        draw_render_elements(&mut frame, 1.0, &elements, &[damage])?;
+        frame.finish()?.wait()?;
+        let region = crop
+            .map(|r| Rectangle::new((r.loc.x, r.loc.y).into(), (r.size.w, r.size.h).into()))
+            .unwrap_or(Rectangle::from_size(size));
+        let mapping = self
+            .renderer
+            .copy_framebuffer(&target, region, Fourcc::Abgr8888)?;
+        let bytes = self.renderer.map_texture(&mapping)?;
+        let mut ppm = format!("P6\n{} {}\n255\n", region.size.w, region.size.h).into_bytes();
+        for pixel in bytes.as_chunks::<4>().0 {
+            #[cfg(target_endian = "little")]
+            ppm.extend_from_slice(&pixel[..3]);
+            #[cfg(target_endian = "big")]
+            ppm.extend_from_slice(&[pixel[3], pixel[2], pixel[1]]);
+        }
+        Ok(ppm)
+    }
+}
+
+impl FileSystem for App {
+    fn list(&self, path: &str) -> Result<Vec<String>> {
+        let names: Vec<String> = match components(path)?.as_slice() {
+            [] => ["output", "windows"].map(String::from).to_vec(),
+            ["output"] => ["info", "frame.ppm"].map(String::from).to_vec(),
+            ["windows"] => self.windows.iter().map(|w| w.id.to_string()).collect(),
+            ["windows", id] => {
+                self.window(id.parse()?)?;
+                ["info", "frame.ppm"].map(String::from).to_vec()
+            }
+            _ => bail!("not a directory: {path}"),
+        };
+        Ok(names)
+    }
+    fn read(&mut self, path: &str) -> Result<Vec<u8>> {
+        match components(path)?.as_slice() {
+            ["output", "info"] => Ok(serde_json::to_vec(
+                &serde_json::json!({"width": self.size.0, "height": self.size.1, "refresh_mhz": 60000, "wayland_display": "wayland-rrwl"}),
+            )?),
+            ["output", "frame.ppm"] => self.screenshot(None),
+            ["windows", id, file] => {
+                let w = self.window(id.parse()?)?;
+                match *file {
+                    "info" => Ok(serde_json::to_vec(
+                        &serde_json::json!({"id": w.id, "title": w.metadata().0, "app_id": w.metadata().1, "x": w.rect.loc.x, "y": w.rect.loc.y, "width": w.rect.size.w, "height": w.rect.size.h, "focused": self.focused == Some(w.id)}),
+                    )?),
+                    "frame.ppm" => {
+                        let rect = w.rect;
+                        self.screenshot(Some(rect))
+                    }
+                    _ => bail!("not a readable file: {path}"),
+                }
+            }
+            _ => bail!("not a readable file: {path}"),
+        }
+    }
+    fn write(&mut self, _path: &str, _data: &str) -> Result<()> {
+        bail!("filesystem is read-only")
+    }
 }
 
 pub fn run(runtime: &Path, socket: &Path, width: i32, height: i32) -> Result<()> {
@@ -299,7 +432,7 @@ pub fn run(runtime: &Path, socket: &Path, width: i32, height: i32) -> Result<()>
             && meta.uid() == std::fs::metadata(runtime)?.uid(),
         "rrwl runtime directory must be private and owned by runtime owner"
     );
-
+    let mut control = transport::Server::bind(socket)?;
     let mut display = Display::<App>::new()?;
     let mut dh = display.handle();
     let listener = ListeningSocket::bind("wayland-rrwl")?;
@@ -342,6 +475,7 @@ pub fn run(runtime: &Path, socket: &Path, width: i32, height: i32) -> Result<()>
         size: (width, height),
         start: Instant::now(),
         running: true,
+        renderer: PixmanRenderer::new()?,
     };
     eprintln!(
         "WAYLAND_DISPLAY=wayland-rrwl; RRWL_SOCKET={}",
@@ -355,7 +489,7 @@ pub fn run(runtime: &Path, socket: &Path, width: i32, height: i32) -> Result<()>
             dh.insert_client(stream, Arc::new(ClientState::default()))?;
         }
         display.dispatch_clients(&mut app)?;
-
+        control.poll(&mut app)?;
         let frame_time = app.start.elapsed();
         for window in &app.windows {
             // Every managed surface belongs to the single virtual output.

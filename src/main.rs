@@ -1,18 +1,36 @@
-use anyhow::{Result, ensure};
-use std::path::PathBuf;
+use rrwl::{compositor, transport, vfs};
+
+use anyhow::{Context, Result, bail};
+use std::{io::Write, path::PathBuf};
+use vfs::Request;
 
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
-    ensure!(
-        args.next().as_deref() == Some("serve"),
-        "usage: rrwl serve [WIDTH HEIGHT]"
-    );
-    let runtime = PathBuf::from(
-        std::env::var_os("XDG_RUNTIME_DIR")
-            .ok_or_else(|| anyhow::anyhow!("XDG_RUNTIME_DIR must be set"))?,
-    );
-    let width = args.next().map(|s| s.parse()).transpose()?.unwrap_or(1280);
-    let height = args.next().map(|s| s.parse()).transpose()?.unwrap_or(720);
-    ensure!(args.next().is_none(), "unexpected argument");
-    rrwl::compositor::run(&runtime, &runtime.join("rrwl/control.sock"), width, height)
+    let command = args.next().unwrap_or_else(|| "help".into());
+    if command == "help" || command == "--help" {
+        println!(
+            "rrwl serve [WIDTH HEIGHT]\nrrwl ls PATH\nrrwl read PATH\n\nRRWL_SOCKET overrides $XDG_RUNTIME_DIR/rrwl/control.sock.\nserve creates $XDG_RUNTIME_DIR/rrwl (0700) and wayland-rrwl."
+        );
+        return Ok(());
+    }
+    let runtime =
+        PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").context("XDG_RUNTIME_DIR must be set")?);
+    let socket = std::env::var_os("RRWL_SOCKET")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| runtime.join("rrwl/control.sock"));
+    if command == "serve" {
+        let width = args.next().map(|s| s.parse()).transpose()?.unwrap_or(1280);
+        let height = args.next().map(|s| s.parse()).transpose()?.unwrap_or(720);
+        anyhow::ensure!(args.next().is_none(), "unexpected argument");
+        return compositor::run(&runtime, &socket, width, height);
+    }
+    let path = args.next().context("missing absolute namespace path")?;
+    let request = match command.as_str() {
+        "ls" => Request::List { path },
+        "read" => Request::Read { path },
+        _ => bail!("unknown command: {command}"),
+    };
+    anyhow::ensure!(args.next().is_none(), "unexpected argument");
+    std::io::stdout().write_all(&transport::call(&socket, &request)?)?;
+    Ok(())
 }
