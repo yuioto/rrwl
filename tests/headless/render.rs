@@ -1,4 +1,4 @@
-use crate::support::{Server, State, request};
+use crate::support::{Ninep, Server, State, request};
 use std::process::Stdio;
 use std::{
     os::unix::net::UnixStream,
@@ -16,6 +16,7 @@ fn real_clients_render_tile_and_receive_filesystem_input() {
             .args(["serve", "128", "48"])
             .env("XDG_RUNTIME_DIR", runtime.path())
             .env_remove("RRWL_SOCKET")
+            .env_remove("RRWL_9P_SOCKET")
             .stdout(Stdio::null())
             .spawn()
             .unwrap(),
@@ -109,8 +110,18 @@ fn real_clients_render_tile_and_receive_filesystem_input() {
         1
     );
     assert_eq!(req(serde_json::json!({"op":"read","path":"/../ctl"})).0, 1);
+    let ninep = std::cell::RefCell::new(Ninep::connect(runtime.path()));
+    let snapshot = ninep.borrow_mut().open("/windows/2/frame.ppm", 0).unwrap();
+    let initial = ninep.borrow_mut().read(snapshot, 0, 8192).unwrap();
+    assert!(initial.starts_with(b"P6\n64 48\n255\n"));
+    assert!(ninep.borrow_mut().open("/output/info", 1).is_err());
     let write_input = |id, data| {
-        req(serde_json::json!({"op":"write","path":format!("/windows/{id}/input"),"data":data})).0
+        u8::from(
+            ninep
+                .borrow_mut()
+                .write(&format!("/windows/{id}/input"), data)
+                .is_err(),
+        )
     };
     assert_eq!(write_input(1, "key 42 down"), 0);
     assert_eq!(write_input(1, "key 42 down"), 1);
@@ -144,6 +155,15 @@ fn real_clients_render_tile_and_receive_filesystem_input() {
         queue.roundtrip(&mut state).unwrap();
     }
     assert_eq!(state.sizes[1], (128, 48));
+    assert_eq!(ninep.borrow_mut().read(snapshot, 0, 8192).unwrap(), initial);
+    let tail = ninep
+        .borrow_mut()
+        .read(snapshot, initial.len() as u64, 8192)
+        .unwrap();
+    assert_eq!(
+        initial.len() + tail.len(),
+        b"P6\n64 48\n255\n".len() + 64 * 48 * 3
+    );
     assert_eq!(state.button_releases, releases_before + 1);
     assert!(state.pointer_leaves > leaves_before);
     assert_eq!(
@@ -176,6 +196,8 @@ fn real_clients_render_tile_and_receive_filesystem_input() {
         queue.roundtrip(&mut state).unwrap();
     }
     assert_eq!(state.sizes[0], (128, 48));
+    assert!(ninep.borrow_mut().read(snapshot, 0, 1).is_err());
+    ninep.borrow_mut().clunk(snapshot).unwrap();
     assert!(state.entered_keys.last().unwrap().is_empty());
     assert_eq!(state.depressed_modifiers, 0);
     assert_eq!(write_input(1, "button 272 down"), 1);

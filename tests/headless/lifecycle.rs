@@ -16,6 +16,7 @@ fn signals_and_crashes_allow_restart_without_replacing_live_instance() {
             .args(["serve"])
             .env("XDG_RUNTIME_DIR", runtime.path())
             .env_remove("RRWL_SOCKET")
+            .env_remove("RRWL_9P_SOCKET")
             .output()
             .unwrap();
         assert!(!second.status.success());
@@ -27,6 +28,7 @@ fn signals_and_crashes_allow_restart_without_replacing_live_instance() {
         wait_exit(&mut server);
         assert!(!runtime.path().join("rrwl/control.sock").exists());
         assert!(!runtime.path().join("wayland-rrwl").exists());
+        assert!(!runtime.path().join("rrwl/fs.sock").exists());
     }
     let mut server = start_server(runtime.path());
     server.0.kill().unwrap();
@@ -60,6 +62,7 @@ fn startup_preserves_existing_files_and_legacy_listeners() {
             .args(["serve"])
             .env("XDG_RUNTIME_DIR", runtime.path())
             .env_remove("RRWL_SOCKET")
+            .env_remove("RRWL_9P_SOCKET")
             .output()
             .unwrap();
         assert!(!status.status.success());

@@ -30,6 +30,7 @@ pub(crate) fn start_server(runtime: &std::path::Path) -> Server {
             .args(["serve", "128", "48"])
             .env("XDG_RUNTIME_DIR", runtime)
             .env_remove("RRWL_SOCKET")
+            .env_remove("RRWL_9P_SOCKET")
             .stdout(Stdio::null())
             .spawn()
             .unwrap(),

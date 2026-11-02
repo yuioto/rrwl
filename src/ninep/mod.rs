@@ -109,3 +109,6 @@ impl Peer {
         Ok(true)
     }
 }
+
+#[cfg(test)]
+mod tests;
