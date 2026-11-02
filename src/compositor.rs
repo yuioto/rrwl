@@ -84,6 +84,7 @@ use smithay::{
     },
 };
 use std::{
+    collections::BTreeSet,
     os::{
         fd::OwnedFd,
         unix::fs::{DirBuilderExt, MetadataExt},
@@ -201,6 +202,7 @@ struct App {
     next_id: u64,
     focused: Option<u64>,
     pointer_window: Option<u64>,
+    pressed_buttons: BTreeSet<u32>,
     size: (i32, i32),
     start: Instant,
     running: bool,
@@ -311,20 +313,10 @@ impl App {
         self.output.leave(window.surface.wl_surface());
         let id = window.id;
         if self.pointer_window == Some(id) {
-            let pointer = self.seat.get_pointer().unwrap();
-            pointer.motion(
-                self,
-                None,
-                &MotionEvent {
-                    location: pointer.current_location(),
-                    serial: SERIAL_COUNTER.next_serial(),
-                    time: self.start.elapsed().as_millis() as u32,
-                },
-            );
-            pointer.frame(self);
-            self.pointer_window = None;
+            self.clear_pointer();
         }
         if self.focused == Some(id) {
+            self.release_keys();
             self.focused = None;
             if let Some(next) = self.windows.iter().rev().find(|w| w.mapped).map(|w| w.id) {
                 self.focus(next).expect("mapped window exists");
@@ -341,6 +333,15 @@ impl App {
     fn retile(&mut self) {
         let count = self.windows.iter().filter(|w| w.mapped).count();
         let rects = tiles(self.size.0, self.size.1, count);
+        let layout_changed = self
+            .windows
+            .iter()
+            .filter(|w| w.mapped)
+            .zip(&rects)
+            .any(|(w, rect)| w.rect != *rect);
+        if layout_changed {
+            self.clear_pointer();
+        }
         for (w, rect) in self.windows.iter_mut().filter(|w| w.mapped).zip(rects) {
             w.rect = rect;
             w.surface.with_pending_state(|state| {
@@ -368,6 +369,9 @@ impl App {
         ensure!(self.window(id)?.mapped, "window {id} is not mapped");
         let surface = self.window(id)?.surface.wl_surface().clone();
         let changed = self.focused != Some(id);
+        if changed {
+            self.release_keys();
+        }
         self.focused = Some(id);
         self.seat.get_keyboard().unwrap().set_focus(
             self,
@@ -378,6 +382,47 @@ impl App {
             self.retile();
         }
         Ok(())
+    }
+    fn release_keys(&mut self) {
+        let keyboard = self.seat.get_keyboard().unwrap();
+        let time = self.start.elapsed().as_millis() as u32;
+        for code in keyboard.pressed_keys() {
+            keyboard.input::<(), _>(
+                self,
+                code,
+                KeyState::Released,
+                SERIAL_COUNTER.next_serial(),
+                time,
+                |_, _, _| FilterResult::Forward,
+            );
+        }
+    }
+    fn clear_pointer(&mut self) {
+        let pointer = self.seat.get_pointer().unwrap();
+        let time = self.start.elapsed().as_millis() as u32;
+        for button in std::mem::take(&mut self.pressed_buttons) {
+            pointer.button(
+                self,
+                &ButtonEvent {
+                    serial: SERIAL_COUNTER.next_serial(),
+                    time,
+                    button,
+                    state: ButtonState::Released,
+                },
+            );
+        }
+        pointer.unset_grab(self, SERIAL_COUNTER.next_serial(), time);
+        pointer.motion(
+            self,
+            None,
+            &MotionEvent {
+                location: pointer.current_location(),
+                serial: SERIAL_COUNTER.next_serial(),
+                time,
+            },
+        );
+        pointer.frame(self);
+        self.pointer_window = None;
     }
     fn input(&mut self, id: u64, input: Input) -> Result<()> {
         let w = self.window(id)?;
@@ -396,7 +441,20 @@ impl App {
         let pointer = self.seat.get_pointer().unwrap();
         match input {
             Input::Key(code, down) => {
-                self.focus(id)?;
+                let keyboard = self.seat.get_keyboard().unwrap();
+                let pressed = keyboard.pressed_keys().contains(&(code + 8).into());
+                if down {
+                    ensure!(
+                        self.focused != Some(id) || !pressed,
+                        "key is already pressed"
+                    );
+                    self.focus(id)?;
+                } else {
+                    ensure!(
+                        self.focused == Some(id) && pressed,
+                        "key is not pressed in this window"
+                    );
+                }
                 self.seat.get_keyboard().unwrap().input::<(), _>(
                     self,
                     (code + 8).into(),
@@ -411,11 +469,18 @@ impl App {
                 );
             }
             Input::Motion(x, y) => {
+                ensure!(
+                    self.pressed_buttons.is_empty() || self.pointer_window == Some(id),
+                    "release pointer buttons before moving to another window"
+                );
                 let location = (rect.loc.x as f64 + x, rect.loc.y as f64 + y).into();
                 let hit =
                     under_from_surface_tree(&surface, location, origin, WindowSurfaceType::ALL)
                         .map(|(s, p)| (s, p.to_f64()));
-                self.pointer_window = hit.as_ref().map(|_| id);
+                // During an implicit grab, motion remains owned by the pressed window.
+                if self.pressed_buttons.is_empty() {
+                    self.pointer_window = hit.as_ref().map(|_| id);
+                }
                 pointer.motion(
                     self,
                     hit,
@@ -433,7 +498,14 @@ impl App {
                     "move pointer to this window before sending buttons"
                 );
                 if down {
+                    ensure!(
+                        !self.pressed_buttons.contains(&code),
+                        "button is already pressed"
+                    );
                     self.focus(id)?;
+                    self.pressed_buttons.insert(code);
+                } else {
+                    ensure!(self.pressed_buttons.remove(&code), "button is not pressed");
                 }
                 pointer.button(
                     self,
@@ -644,6 +716,7 @@ pub fn run(runtime: &Path, socket: &Path, width: i32, height: i32) -> Result<()>
         next_id: 1,
         focused: None,
         pointer_window: None,
+        pressed_buttons: BTreeSet::new(),
         size: (width, height),
         start: Instant::now(),
         running: true,

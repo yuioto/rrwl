@@ -25,6 +25,10 @@ struct State {
     buttons: usize,
     axes: usize,
     frames: usize,
+    entered_keys: Vec<Vec<u8>>,
+    depressed_modifiers: u32,
+    button_releases: usize,
+    pointer_leaves: usize,
     paused: std::collections::HashSet<usize>,
 }
 impl Dispatch<wl_registry::WlRegistry, ()> for State {
@@ -139,13 +143,17 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let wl_keyboard::Event::Key {
-            key,
-            state: wayland_client::WEnum::Value(state),
-            ..
-        } = event
-        {
-            s.keys.push((key, state));
+        match event {
+            wl_keyboard::Event::Key {
+                key,
+                state: wayland_client::WEnum::Value(state),
+                ..
+            } => s.keys.push((key, state)),
+            wl_keyboard::Event::Enter { keys, .. } => s.entered_keys.push(keys),
+            wl_keyboard::Event::Modifiers { mods_depressed, .. } => {
+                s.depressed_modifiers = mods_depressed
+            }
+            _ => (),
         }
     }
 }
@@ -160,7 +168,13 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
     ) {
         match event {
             wl_pointer::Event::Motion { .. } => s.motions += 1,
-            wl_pointer::Event::Button { .. } => s.buttons += 1,
+            wl_pointer::Event::Button { state, .. } => {
+                s.buttons += 1;
+                if state == wayland_client::WEnum::Value(wl_pointer::ButtonState::Released) {
+                    s.button_releases += 1;
+                }
+            }
+            wl_pointer::Event::Leave { .. } => s.pointer_leaves += 1,
             wl_pointer::Event::Axis { .. } => s.axes += 1,
             _ => (),
         }
@@ -320,6 +334,66 @@ fn real_clients_render_tile_and_receive_filesystem_input() {
         1
     );
     assert_eq!(req(serde_json::json!({"op":"read","path":"/../ctl"})).0, 1);
+    let write_input = |id, data| {
+        req(serde_json::json!({"op":"write","path":format!("/windows/{id}/input"),"data":data})).0
+    };
+    assert_eq!(write_input(1, "key 42 down"), 0);
+    assert_eq!(write_input(1, "key 42 down"), 1);
+    queue.roundtrip(&mut state).unwrap();
+    assert_ne!(state.depressed_modifiers, 0);
+    assert_eq!(
+        req(serde_json::json!({"op":"write","path":"/windows/2/ctl","data":"focus"})).0,
+        0
+    );
+    queue.roundtrip(&mut state).unwrap();
+    assert_eq!(
+        state.keys.last(),
+        Some(&(42, wl_keyboard::KeyState::Released))
+    );
+    assert!(state.entered_keys.last().unwrap().is_empty());
+    assert_eq!(state.depressed_modifiers, 0);
+    assert_eq!(write_input(2, "key 42 up"), 1);
+
+    assert_eq!(write_input(1, "motion 10 10"), 0);
+    assert_eq!(write_input(1, "button 272 down"), 0);
+    assert_eq!(write_input(1, "button 272 down"), 1);
+    assert_eq!(write_input(2, "motion 10 10"), 1);
+    assert_eq!(write_input(2, "button 272 up"), 1);
+    assert_eq!(write_input(1, "key 42 down"), 0);
+    let releases_before = state.button_releases;
+    let leaves_before = state.pointer_leaves;
+    state.paused.insert(0);
+    state.surfaces[0].attach(None, 0, 0);
+    state.surfaces[0].commit();
+    for _ in 0..4 {
+        queue.roundtrip(&mut state).unwrap();
+    }
+    assert_eq!(state.sizes[1], (128, 48));
+    assert_eq!(state.button_releases, releases_before + 1);
+    assert!(state.pointer_leaves > leaves_before);
+    assert_eq!(
+        state.keys.last(),
+        Some(&(42, wl_keyboard::KeyState::Released))
+    );
+    assert!(state.entered_keys.last().unwrap().is_empty());
+    assert_eq!(state.depressed_modifiers, 0);
+    assert_eq!(write_input(1, "key 30 down"), 1);
+    assert_eq!(write_input(2, "button 272 down"), 1);
+    assert_eq!(write_input(2, "motion 10 10"), 0);
+    assert_eq!(write_input(2, "button 272 down"), 0);
+    assert_eq!(write_input(2, "button 272 up"), 0);
+    assert_eq!(write_input(2, "key 30 down"), 0);
+    assert_eq!(write_input(2, "key 30 up"), 0);
+    state.paused.remove(&0);
+    state.surfaces[0].commit();
+    for _ in 0..5 {
+        queue.roundtrip(&mut state).unwrap();
+    }
+    assert_eq!(state.sizes, [(64, 48), (64, 48)]);
+
+    assert_eq!(write_input(2, "motion 10 10"), 0);
+    assert_eq!(write_input(2, "button 272 down"), 0);
+    assert_eq!(write_input(2, "key 42 down"), 0);
     windows[1].0.destroy();
     windows[1].1.destroy();
     state.surfaces[1].destroy();
@@ -327,6 +401,14 @@ fn real_clients_render_tile_and_receive_filesystem_input() {
         queue.roundtrip(&mut state).unwrap();
     }
     assert_eq!(state.sizes[0], (128, 48));
+    assert!(state.entered_keys.last().unwrap().is_empty());
+    assert_eq!(state.depressed_modifiers, 0);
+    assert_eq!(write_input(1, "button 272 down"), 1);
+    assert_eq!(write_input(1, "motion 10 10"), 0);
+    assert_eq!(write_input(1, "button 272 down"), 0);
+    assert_eq!(write_input(1, "button 272 up"), 0);
+    assert_eq!(write_input(1, "key 30 down"), 0);
+    assert_eq!(write_input(1, "key 30 up"), 0);
     assert_eq!(
         req(serde_json::json!({"op":"read","path":"/windows/2/info"})).0,
         1
