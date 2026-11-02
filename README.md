@@ -111,4 +111,4 @@ Integration tests start a real headless server and wayland-client clients, submi
 
 Licensed under either the [MIT License](LICENSE-MIT) or the [Apache License, Version 2.0](LICENSE-APACHE), at your option.
 
-The original MIT copyright and permission notice for protocol handler scaffolding adapted from Smithay is retained at the top of `src/compositor.rs`. Preserve that notice when distributing the code under either project license. The project license choice does not imply an Apache-2.0 patent grant from the original Smithay authors. Dependencies remain subject to their own licenses.
+The original MIT copyright and permission notice for protocol handler scaffolding adapted from Smithay is retained at the top of `src/compositor/protocol.rs`. Preserve that notice when distributing the code under either project license. The project license choice does not imply an Apache-2.0 patent grant from the original Smithay authors. Dependencies remain subject to their own licenses.
