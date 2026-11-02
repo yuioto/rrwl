@@ -1,0 +1,197 @@
+use crate::support::{Server, State, request};
+use std::process::Stdio;
+use std::{
+    os::unix::net::UnixStream,
+    process::Command,
+    time::{Duration, Instant},
+};
+use wayland_client::Connection;
+use wayland_client::protocol::wl_keyboard;
+
+#[test]
+fn real_clients_render_tile_and_receive_filesystem_input() {
+    let runtime = tempfile::tempdir().unwrap();
+    let mut server = Server(
+        Command::new(env!("CARGO_BIN_EXE_rrwl"))
+            .args(["serve", "128", "48"])
+            .env("XDG_RUNTIME_DIR", runtime.path())
+            .env_remove("RRWL_SOCKET")
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let start = Instant::now();
+    let stream = loop {
+        if let Ok(stream) = UnixStream::connect(runtime.path().join("wayland-rrwl")) {
+            break stream;
+        }
+        assert!(server.0.try_wait().unwrap().is_none(), "server exited");
+        assert!(start.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    stream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let conn = Connection::from_socket(stream).unwrap();
+    let mut queue = conn.new_event_queue();
+    let qh = queue.handle();
+    conn.display().get_registry(&qh, ());
+    let mut state = State::default();
+    queue.roundtrip(&mut state).unwrap();
+    let mut windows = vec![];
+    for i in 0..2 {
+        let surface = state.compositor.as_ref().unwrap().create_surface(&qh, ());
+        let xdg = state.wm.as_ref().unwrap().get_xdg_surface(&surface, &qh, i);
+        let top = xdg.get_toplevel(&qh, i);
+        top.set_title(format!("test-{i}"));
+        state.sizes.push((0, 0));
+        state.surfaces.push(surface.clone());
+        surface.commit();
+        windows.push((top, xdg));
+    }
+    for _ in 0..4 {
+        queue.roundtrip(&mut state).unwrap();
+    }
+    assert_eq!(state.sizes, [(64, 48), (64, 48)]);
+    for surface in &state.surfaces {
+        surface.frame(&qh, ());
+        surface.commit();
+    }
+    for _ in 0..3 {
+        queue.roundtrip(&mut state).unwrap();
+    }
+    assert_eq!(
+        state.frames, 2,
+        "each committed frame request must complete"
+    );
+    queue.roundtrip(&mut state).unwrap();
+    assert_eq!(state.frames, 2, "frame callbacks must only complete once");
+    let req = |v| request(runtime.path(), v);
+    assert_eq!(
+        req(serde_json::json!({"op":"list", "path":"/windows"})),
+        (0, b"1\n2\n".to_vec())
+    );
+    let (status, ppm) = req(serde_json::json!({"op":"read", "path":"/output/frame.ppm"}));
+    assert_eq!(status, 0, "{}", String::from_utf8_lossy(&ppm));
+    let header = b"P6\n128 48\n255\n";
+    assert!(ppm.starts_with(header));
+    assert_eq!(&ppm[header.len()..header.len() + 3], &[255, 0, 0]);
+    assert_eq!(
+        &ppm[header.len() + 64 * 3..header.len() + 65 * 3],
+        &[0, 255, 0]
+    );
+    for data in [
+        "key 30 down",
+        "key 30 up",
+        "motion 10 10",
+        "motion 20 20",
+        "button 272 down",
+        "button 272 up",
+        "scroll 0 10",
+    ] {
+        let (status, error) =
+            req(serde_json::json!({"op":"write", "path":"/windows/1/input", "data":data}));
+        assert_eq!(status, 0, "{}", String::from_utf8_lossy(&error));
+    }
+    queue.roundtrip(&mut state).unwrap();
+    assert_eq!(
+        state.keys,
+        [
+            (30, wl_keyboard::KeyState::Pressed),
+            (30, wl_keyboard::KeyState::Released)
+        ]
+    );
+    assert!(state.motions >= 1);
+    assert_eq!(state.buttons, 2);
+    assert!(state.axes >= 1);
+    assert_eq!(
+        req(serde_json::json!({"op":"write","path":"/windows/1/input","data":"motion NaN 0"})).0,
+        1
+    );
+    assert_eq!(req(serde_json::json!({"op":"read","path":"/../ctl"})).0, 1);
+    let write_input = |id, data| {
+        req(serde_json::json!({"op":"write","path":format!("/windows/{id}/input"),"data":data})).0
+    };
+    assert_eq!(write_input(1, "key 42 down"), 0);
+    assert_eq!(write_input(1, "key 42 down"), 1);
+    queue.roundtrip(&mut state).unwrap();
+    assert_ne!(state.depressed_modifiers, 0);
+    assert_eq!(
+        req(serde_json::json!({"op":"write","path":"/windows/2/ctl","data":"focus"})).0,
+        0
+    );
+    queue.roundtrip(&mut state).unwrap();
+    assert_eq!(
+        state.keys.last(),
+        Some(&(42, wl_keyboard::KeyState::Released))
+    );
+    assert!(state.entered_keys.last().unwrap().is_empty());
+    assert_eq!(state.depressed_modifiers, 0);
+    assert_eq!(write_input(2, "key 42 up"), 1);
+
+    assert_eq!(write_input(1, "motion 10 10"), 0);
+    assert_eq!(write_input(1, "button 272 down"), 0);
+    assert_eq!(write_input(1, "button 272 down"), 1);
+    assert_eq!(write_input(2, "motion 10 10"), 1);
+    assert_eq!(write_input(2, "button 272 up"), 1);
+    assert_eq!(write_input(1, "key 42 down"), 0);
+    let releases_before = state.button_releases;
+    let leaves_before = state.pointer_leaves;
+    state.paused.insert(0);
+    state.surfaces[0].attach(None, 0, 0);
+    state.surfaces[0].commit();
+    for _ in 0..4 {
+        queue.roundtrip(&mut state).unwrap();
+    }
+    assert_eq!(state.sizes[1], (128, 48));
+    assert_eq!(state.button_releases, releases_before + 1);
+    assert!(state.pointer_leaves > leaves_before);
+    assert_eq!(
+        state.keys.last(),
+        Some(&(42, wl_keyboard::KeyState::Released))
+    );
+    assert!(state.entered_keys.last().unwrap().is_empty());
+    assert_eq!(state.depressed_modifiers, 0);
+    assert_eq!(write_input(1, "key 30 down"), 1);
+    assert_eq!(write_input(2, "button 272 down"), 1);
+    assert_eq!(write_input(2, "motion 10 10"), 0);
+    assert_eq!(write_input(2, "button 272 down"), 0);
+    assert_eq!(write_input(2, "button 272 up"), 0);
+    assert_eq!(write_input(2, "key 30 down"), 0);
+    assert_eq!(write_input(2, "key 30 up"), 0);
+    state.paused.remove(&0);
+    state.surfaces[0].commit();
+    for _ in 0..5 {
+        queue.roundtrip(&mut state).unwrap();
+    }
+    assert_eq!(state.sizes, [(64, 48), (64, 48)]);
+
+    assert_eq!(write_input(2, "motion 10 10"), 0);
+    assert_eq!(write_input(2, "button 272 down"), 0);
+    assert_eq!(write_input(2, "key 42 down"), 0);
+    windows[1].0.destroy();
+    windows[1].1.destroy();
+    state.surfaces[1].destroy();
+    for _ in 0..3 {
+        queue.roundtrip(&mut state).unwrap();
+    }
+    assert_eq!(state.sizes[0], (128, 48));
+    assert!(state.entered_keys.last().unwrap().is_empty());
+    assert_eq!(state.depressed_modifiers, 0);
+    assert_eq!(write_input(1, "button 272 down"), 1);
+    assert_eq!(write_input(1, "motion 10 10"), 0);
+    assert_eq!(write_input(1, "button 272 down"), 0);
+    assert_eq!(write_input(1, "button 272 up"), 0);
+    assert_eq!(write_input(1, "key 30 down"), 0);
+    assert_eq!(write_input(1, "key 30 up"), 0);
+    assert_eq!(
+        req(serde_json::json!({"op":"read","path":"/windows/2/info"})).0,
+        1
+    );
+    assert_eq!(
+        req(serde_json::json!({"op":"write","path":"/ctl","data":"quit"})).0,
+        0
+    );
+    assert!(server.0.wait().unwrap().success());
+    assert!(!runtime.path().join("rrwl/control.sock").exists());
+}
