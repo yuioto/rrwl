@@ -5,6 +5,7 @@ use smithay::{
     utils::Rectangle,
     wayland::{
         compositor::{CompositorClientState, CompositorState, with_states},
+        dmabuf::DmabufState,
         selection::data_device::DataDeviceState,
         shell::xdg::{SurfaceCachedState, ToplevelSurface, XdgShellState, XdgToplevelSurfaceData},
         shm::ShmState,
@@ -12,6 +13,7 @@ use smithay::{
 };
 use std::{collections::BTreeSet, time::Instant};
 
+mod dmabuf;
 mod fs;
 mod input;
 mod lifecycle;
@@ -60,6 +62,7 @@ struct App {
     compositor_state: CompositorState,
     xdg_shell_state: XdgShellState,
     shm_state: ShmState,
+    dmabuf_state: DmabufState,
     seat_state: SeatState<Self>,
     data_device_state: DataDeviceState,
     seat: Seat<Self>,

@@ -102,12 +102,15 @@ pub fn run(runtime: &Path, socket: &Path, width: i32, height: i32) -> Result<()>
     let mut seat = seat_state.new_wl_seat(&dh, "filesystem");
     seat.add_keyboard(Default::default(), 200, 25)?;
     seat.add_pointer();
+    let renderer = PixmanRenderer::new()?;
+    let dmabuf_state = super::dmabuf::initialize(&dh, &renderer)?;
     let mut app = App {
         fullscreen,
         display_name,
         compositor_state: CompositorState::new::<App>(&dh),
         xdg_shell_state: XdgShellState::new::<App>(&dh),
         shm_state: ShmState::new::<App>(&dh, vec![]),
+        dmabuf_state,
         data_device_state: DataDeviceState::new::<App>(&dh),
         seat_state,
         seat,
@@ -121,7 +124,7 @@ pub fn run(runtime: &Path, socket: &Path, width: i32, height: i32) -> Result<()>
         size: (width, height),
         start: Instant::now(),
         running: true,
-        renderer: PixmanRenderer::new()?,
+        renderer,
     };
     eprintln!(
         "WAYLAND_DISPLAY={}; RRWL_SOCKET={}",
