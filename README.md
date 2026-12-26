@@ -69,7 +69,7 @@ asked to close until it unmaps. Use the default `tiling` for multi-window apps.
 | `/` | list | Root directory |
 | `/ctl` | write | `quit` for graceful shutdown |
 | `/output` | list | Virtual output directory |
-| `/output/info` | read | JSON: dimensions, refresh rate, Wayland socket name |
+| `/output/info` | read | JSON: dimensions, refresh rate, Wayland socket name, layout and renderer |
 | `/output/frame.rgba` | read | RGBA8, top to bottom, stride = width × 4 |
 | `/output/frame.ppm` | read | Binary P6 PPM of the composed output |
 | `/windows` | list | Current toplevel IDs; increasing and never reused within a run |
@@ -91,6 +91,10 @@ rrwl watch
 rrwl stream /output/frame.rgba 30 | ffplay -f rawvideo -pixel_format rgba -video_size 1280x720 -framerate 30 -
 python3 scripts/bench.py --path /windows/1/frame.rgba --fps 60 --frames 120
 ```
+
+The benchmark uses Python 3.10+ and accepts an explicit `RRWL_SOCKET` even
+without a login session. It measures local frame delivery. Repeated pixels
+count as frames, so this does not measure the application's render rate.
 
 The CLI strips frame headers and stops if dimensions change. Native clients
 send a single JSON line and keep the connection open for repeated responses
@@ -213,7 +217,7 @@ printf 'motion 20 30\n' | 9p -a unix!/tmp/rrwl-fs.sock write windows/1/input
 
 ## Validation
 
-With a supported device and `vkcube` from Vulkan-Tools, run both tests below. The second also requires Xwayland. Each starts a private server, waits for the Vulkan client to finish, and checks that the output contains several distinct nonuniform frames.
+With a supported device and `vkcube` from Vulkan-Tools, run both tests below. Each starts a private server, waits for the Vulkan client to finish, and checks that the output contains several distinct nonuniform frames. The second requires Xwayland and checks that successive X clients keep the same rrwl window ID.
 
 ```sh
 RRWL_RENDER_NODE=/dev/dri/renderD128 scripts/check-vulkan.py
@@ -221,7 +225,7 @@ RRWL_RENDER_NODE=/dev/dri/renderD128 scripts/check-vulkan.py --xwayland
 ```
 
 After `cargo build --release`, run `scripts/check-video.sh` for an optional
-end-to-end test with FFmpeg, mpv (`wlshm`), Python 3, GNU timeout and awk.
+end-to-end test with FFmpeg, mpv (`wlshm`), Python 3.10+, GNU timeout and awk.
 It generates a silent 720p60 test pattern, plays it in a private Wayland
 instance using `wp_viewporter`, checks for changing pixels and measures both
 output and window delivery. No desktop display or FUSE mount is required.
