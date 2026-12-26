@@ -15,6 +15,7 @@ pub(crate) struct State {
     pub(crate) viewporter: Option<wp_viewporter::WpViewporter>,
     pub(crate) compositor: Option<wl_compositor::WlCompositor>,
     pub(crate) shm: Option<wl_shm::WlShm>,
+    pub(crate) dmabuf: bool,
     pub(crate) wm: Option<xdg_wm_base::XdgWmBase>,
     pub(crate) surfaces: Vec<wl_surface::WlSurface>,
     pub(crate) sizes: Vec<(i32, i32)>,
@@ -49,6 +50,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
                 "wl_compositor" => s.compositor = Some(registry.bind(name, version.min(4), qh, ())),
                 "wp_viewporter" => s.viewporter = Some(registry.bind(name, 1, qh, ())),
                 "wl_shm" => s.shm = Some(registry.bind(name, 1, qh, ())),
+                "zwp_linux_dmabuf_v1" => s.dmabuf = true,
                 "xdg_wm_base" => s.wm = Some(registry.bind(name, version.min(6), qh, ())),
                 "wl_seat" => {
                     let seat: wl_seat::WlSeat = registry.bind(name, version.min(7), qh, ());

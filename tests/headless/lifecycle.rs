@@ -7,6 +7,26 @@ use std::{
 use wayland_client::Connection;
 
 #[test]
+fn invalid_render_node_fails_without_leaving_a_server() {
+    let runtime = tempfile::tempdir().unwrap();
+    let rejected = Command::new(env!("CARGO_BIN_EXE_rrwl"))
+        .arg("serve")
+        .env("XDG_RUNTIME_DIR", runtime.path())
+        .env("RRWL_RENDER_NODE", "/dev/null")
+        .env_remove("RRWL_INSTANCE")
+        .env_remove("RRWL_LAYOUT")
+        .env_remove("RRWL_SOCKET")
+        .env_remove("RRWL_9P_SOCKET")
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("RRWL_RENDER_NODE"));
+    for path in ["wayland-rrwl", "rrwl/control.sock", "rrwl/fs.sock"] {
+        assert!(!runtime.path().join(path).exists());
+    }
+}
+
+#[test]
 fn signals_and_crashes_allow_restart_without_replacing_live_instance() {
     use rustix::process::{Pid, Signal, kill_process};
     let runtime = tempfile::tempdir().unwrap();

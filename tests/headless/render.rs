@@ -17,6 +17,15 @@ fn real_clients_render_tile_and_receive_filesystem_input() {
     conn.display().get_registry(&qh, ());
     let mut state = State::default();
     queue.roundtrip(&mut state).unwrap();
+    let gpu = std::env::var_os("RRWL_RENDER_NODE").is_some();
+    assert_eq!(state.dmabuf, gpu);
+    let (status, data) = request(
+        runtime.path(),
+        serde_json::json!({"op":"read","path":"/output/info"}),
+    );
+    assert_eq!(status, 0);
+    let info: serde_json::Value = serde_json::from_slice(&data).unwrap();
+    assert_eq!(info["renderer"], if gpu { "gles" } else { "pixman" });
     let mut windows = vec![];
     for i in 0..2 {
         let surface = state.compositor.as_ref().unwrap().create_surface(&qh, ());
