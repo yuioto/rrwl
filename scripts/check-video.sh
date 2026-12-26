@@ -43,8 +43,8 @@ echo
         print length(seen), "distinct frames out of", frames
         if (frames != 30 || length(seen) < 2) exit 1
     }'
-python3 scripts/bench.py --fps 30
-python3 scripts/bench.py --fps 60 --path /windows/1/frame.rgba
+"$rrwl" bench --fps 30
+"$rrwl" bench --fps 60 --path /windows/1/frame.rgba
 "$rrwl" write /windows/1/ctl close
 wait "$player"
 player=

@@ -7,6 +7,34 @@ use std::{
 use wayland_client::Connection;
 
 #[test]
+fn bench_accepts_an_explicit_socket_without_a_login_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let _server = start_server(dir.path());
+    let bench = |args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_rrwl"))
+            .env_clear()
+            .env("RRWL_SOCKET", dir.path().join("rrwl/control.sock"))
+            .arg("bench")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let result = bench(&["--frames=3", "--fps", "60"]);
+    assert!(result.status.success(), "{result:?}");
+    let report = String::from_utf8(result.stdout).unwrap();
+    assert!(report.starts_with("128x48 3 frames, "));
+    assert!(report.contains(" fps, median ") && report.contains(" ms, max "));
+    for invalid in [
+        ["--frames", "1"],
+        ["--fps", "61"],
+        ["--path", "/output/info"],
+        ["--path", "/windows/999/frame.rgba"],
+    ] {
+        assert!(!bench(&invalid).status.success(), "{invalid:?}");
+    }
+}
+
+#[test]
 fn filesystem_roundtrips_do_not_wait_for_frames_or_starve_wayland() {
     let runtime = tempfile::tempdir().unwrap();
     let _server = start_server(runtime.path());

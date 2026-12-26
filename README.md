@@ -95,12 +95,13 @@ Use a separate control connection for each consumer. For a 1280×720 output:
 ```sh
 rrwl watch
 rrwl stream /output/frame.rgba 30 | ffplay -f rawvideo -pixel_format rgba -video_size 1280x720 -framerate 30 -
-python3 scripts/bench.py --path /windows/1/frame.rgba --fps 60 --frames 120
+rrwl bench --path /windows/1/frame.rgba --fps 60 --frames 120
 ```
 
-The benchmark uses Python 3.10+ and accepts an explicit `RRWL_SOCKET` even
-without a login session. It measures local frame delivery. Repeated pixels
-count as frames, so this does not measure the application's render rate.
+`rrwl bench` defaults to 120 frames at 30 fps from `/output/frame.rgba`.
+It reports the local delivery rate and median and maximum inter-frame times.
+Repeated pixels count as frames, so this does not measure the application's
+render rate. An explicit `RRWL_SOCKET` works without `XDG_RUNTIME_DIR`.
 
 The CLI strips frame headers and stops if dimensions change. Native clients
 send a single JSON line and keep the connection open for repeated responses
@@ -231,7 +232,7 @@ RRWL_RENDER_NODE=/dev/dri/renderD128 scripts/check-vulkan.py --xwayland
 ```
 
 After `cargo build --release`, run `scripts/check-video.sh` for an optional
-end-to-end test with FFmpeg, mpv (`wlshm`), Python 3.10+, GNU timeout and awk.
+end-to-end test with FFmpeg, mpv (`wlshm`), GNU timeout and awk.
 It generates a silent 720p60 test pattern, plays it in a private Wayland
 instance using `wp_viewporter`, checks for changing pixels and measures both
 output and window delivery. No desktop display or FUSE mount is required.

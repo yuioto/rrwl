@@ -9,6 +9,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod bench;
+pub use bench::benchmark;
+
 const MAX_REQUEST: usize = 65536;
 struct Peer {
     watch: crate::readiness::Watch,
