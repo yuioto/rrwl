@@ -30,21 +30,13 @@ impl App {
         raw: bool,
     ) -> Result<Vec<u8>> {
         match &mut self.renderer {
-            Backend::Cpu(renderer) => capture(
-                renderer,
-                &self.windows,
-                self.size,
-                crop,
-                raw,
-                Transform::Normal,
-            ),
+            Backend::Cpu(renderer) => capture(renderer, &self.windows, self.size, crop, raw),
             Backend::Gpu(renderer) => capture::<_, GlesRenderbuffer>(
                 renderer.as_mut(),
                 &self.windows,
                 self.size,
                 crop,
                 raw,
-                Transform::Flipped180,
             ),
         }
     }
@@ -56,7 +48,6 @@ fn capture<R, T>(
     dimensions: (i32, i32),
     crop: Option<Rectangle<i32, smithay::utils::Logical>>,
     raw: bool,
-    transform: Transform,
 ) -> Result<Vec<u8>>
 where
     R: ImportAll + ExportMem + Offscreen<T>,
@@ -85,7 +76,8 @@ where
         })
         .collect::<Vec<_>>();
     let damage = Rectangle::from_size(dimensions.into());
-    let mut frame = renderer.render(&mut target, dimensions.into(), transform)?;
+    // Smithay renders offscreen textures in buffer coordinates on both backends.
+    let mut frame = renderer.render(&mut target, dimensions.into(), Transform::Normal)?;
     frame.clear(Color32F::new(0.08, 0.08, 0.08, 1.0), &[damage])?;
     draw_render_elements(&mut frame, 1.0, &elements, &[damage])?;
     frame.finish()?.wait()?;

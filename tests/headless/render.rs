@@ -73,6 +73,8 @@ fn real_clients_render_tile_and_receive_filesystem_input() {
         assert_eq!(status, 0);
         assert_eq!(frame.len(), width * 48 * 4);
         assert_eq!(&frame[..4], &color);
+        let bottom = (width * 48 - 1) * 4;
+        assert_eq!(&frame[bottom..], &[255, 128, 0, 255]);
     }
     // Crop the blue border pixel and scale it across the first surface.
     let viewport = state

@@ -113,11 +113,15 @@ impl Dispatch<xdg_surface::XdgSurface, usize> for State {
             let mut pixels = Vec::new();
             for y in 0..bh {
                 for x in 0..bw {
-                    let pixel: u32 = if x >= 2 && x < w + 2 && y >= 2 && y < h + 2 {
-                        color
-                    } else {
-                        0xff0000ff
-                    };
+                    let pixel: u32 =
+                        if *i == 1 && x >= 2 && x < w + 2 && (h - 2..h + 2).contains(&y) {
+                            // The lower edge distinguishes upright and inverted readback.
+                            0xffff8000
+                        } else if x >= 2 && x < w + 2 && y >= 2 && y < h + 2 {
+                            color
+                        } else {
+                            0xff0000ff
+                        };
                     pixels.extend_from_slice(&pixel.to_ne_bytes());
                 }
             }
