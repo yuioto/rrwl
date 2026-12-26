@@ -165,6 +165,10 @@ impl Peer {
 }
 
 pub fn call(socket: &Path, request: &Request) -> Result<Vec<u8>> {
+    receive(&mut connect(socket, request)?)
+}
+
+fn connect(socket: &Path, request: &Request) -> Result<UnixStream> {
     let mut stream = UnixStream::connect(socket)?;
     stream.set_read_timeout(Some(Duration::from_secs(6)))?;
     stream.set_write_timeout(Some(Duration::from_secs(6)))?;
@@ -172,6 +176,47 @@ pub fn call(socket: &Path, request: &Request) -> Result<Vec<u8>> {
     bytes.push(b'\n');
     ensure!(bytes.len() <= MAX_REQUEST, "request exceeds 64 KiB");
     stream.write_all(&bytes)?;
+    Ok(stream)
+}
+
+/// Forward raw pixels or newline-delimited snapshots until the consumer exits.
+pub fn follow(socket: &Path, request: &Request, mut out: impl Write) -> Result<()> {
+    let mut stream = connect(socket, request)?;
+    let mut size = None;
+    if matches!(request, Request::Watch) {
+        stream.set_read_timeout(None)?;
+    }
+    loop {
+        let mut data = receive(&mut stream)?;
+        if matches!(request, Request::Watch) {
+            data.push(b'\n');
+        } else {
+            ensure!(data.len() >= 24, "short frame");
+            let offset = data.len() - 24;
+            let w = u32::from_be_bytes(data[offset..offset + 4].try_into()?);
+            let h = u32::from_be_bytes(data[offset + 4..offset + 8].try_into()?);
+            ensure!(
+                (1..=4096).contains(&w)
+                    && (1..=4096).contains(&h)
+                    && offset == (w * h * 4) as usize,
+                "invalid frame size"
+            );
+            ensure!(
+                *size.get_or_insert((w, h)) == (w, h),
+                "frame dimensions changed"
+            );
+            data.truncate(offset);
+        }
+        if let Err(e) = out.write_all(&data).and_then(|_| out.flush()) {
+            if e.kind() == ErrorKind::BrokenPipe {
+                return Ok(());
+            }
+            return Err(e.into());
+        }
+    }
+}
+
+fn receive(stream: &mut UnixStream) -> Result<Vec<u8>> {
     let mut header = [0; 5];
     stream.read_exact(&mut header)?;
     let size = u32::from_be_bytes(header[1..].try_into()?) as usize;

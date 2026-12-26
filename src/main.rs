@@ -12,7 +12,7 @@ fn main() -> Result<()> {
     let command = args.next().unwrap_or_else(|| "help".into());
     if command == "help" || command == "--help" {
         println!(
-            "rrwl serve [WIDTH HEIGHT]\nrrwl ls PATH\nrrwl read PATH\nrrwl write PATH [DATA] (otherwise stdin)\n\nRRWL_SOCKET overrides $XDG_RUNTIME_DIR/rrwl/control.sock.\nRRWL_9P_SOCKET overrides $XDG_RUNTIME_DIR/rrwl/fs.sock.\nRRWL_INSTANCE=NAME selects rrwl-NAME and wayland-rrwl-NAME.\nBy default serve creates $XDG_RUNTIME_DIR/rrwl (0700) and wayland-rrwl."
+            "rrwl serve [WIDTH HEIGHT]\nrrwl watch\nrrwl stream PATH [FPS]\nrrwl ls PATH\nrrwl read PATH\nrrwl write PATH [DATA] (otherwise stdin)\n\nRRWL_SOCKET overrides $XDG_RUNTIME_DIR/rrwl/control.sock.\nRRWL_9P_SOCKET overrides $XDG_RUNTIME_DIR/rrwl/fs.sock.\nRRWL_LAYOUT=fullscreen accepts one mapped toplevel.\nRRWL_INSTANCE=NAME selects rrwl-NAME and wayland-rrwl-NAME.\nBy default serve creates $XDG_RUNTIME_DIR/rrwl (0700) and wayland-rrwl."
         );
         return Ok(());
     }
@@ -27,6 +27,18 @@ fn main() -> Result<()> {
         let height = args.next().map(|s| s.parse()).transpose()?.unwrap_or(720);
         anyhow::ensure!(args.next().is_none(), "unexpected argument");
         return compositor::run(&runtime, &socket, width, height);
+    }
+    if command == "watch" || command == "stream" {
+        let request = if command == "watch" {
+            Request::Watch
+        } else {
+            Request::Stream {
+                path: args.next().context("missing frame.rgba path")?,
+                fps: args.next().map(|s| s.parse()).transpose()?.unwrap_or(30),
+            }
+        };
+        anyhow::ensure!(args.next().is_none(), "unexpected argument");
+        return transport::follow(&socket, &request, std::io::stdout().lock());
     }
     let path = args.next().context("missing absolute namespace path")?;
     let request = match command.as_str() {
