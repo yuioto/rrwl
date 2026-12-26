@@ -23,6 +23,9 @@ pub struct Metadata {
 }
 
 pub trait FileSystem {
+    fn frame_size(&self, _path: &str) -> Result<(u32, u32)> {
+        bail!("frames unavailable")
+    }
     fn window_revision(&self) -> u64 {
         0
     }

@@ -3,6 +3,19 @@ use crate::vfs::{FileSystem, Input, Metadata, components};
 use anyhow::{Result, bail, ensure};
 
 impl FileSystem for App {
+    fn frame_size(&self, path: &str) -> Result<(u32, u32)> {
+        let (width, height) = match components(path)?.as_slice() {
+            ["output", "frame.rgba" | "frame.ppm"] => self.size,
+            ["windows", id, "frame.rgba" | "frame.ppm"] => {
+                let number: u64 = id.parse()?;
+                ensure!(number.to_string() == *id, "non-canonical window ID");
+                let size = self.window(number)?.rect.size;
+                (size.w, size.h)
+            }
+            _ => bail!("expected a frame path"),
+        };
+        Ok((width.try_into()?, height.try_into()?))
+    }
     fn window_revision(&self) -> u64 {
         self.window_revision
     }
@@ -39,13 +52,7 @@ impl FileSystem for App {
         let length = if directory || writable {
             0
         } else if path.ends_with("/frame.ppm") || path.ends_with("/frame.rgba") {
-            let size = if path.starts_with("/output/") {
-                self.size
-            } else {
-                let parts = components(path)?;
-                let w = self.window(parts[1].parse()?)?;
-                (w.rect.size.w, w.rect.size.h)
-            };
+            let size = self.frame_size(path)?;
             if size.0 == 0 || size.1 == 0 {
                 0
             } else if path.ends_with(".rgba") {

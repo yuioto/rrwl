@@ -9,7 +9,6 @@ pub(crate) struct Frames {
     interval: Duration,
     seq: u64,
     path: String,
-    info: String,
 }
 
 impl Frames {
@@ -28,7 +27,6 @@ impl Frames {
             start,
             interval: Duration::from_secs_f64(1.0 / fps as f64),
             seq: 0,
-            info: path.replace("frame.rgba", "info"),
             path,
         })
     }
@@ -36,14 +34,7 @@ impl Frames {
     pub fn frame(&mut self, fs: &mut impl FileSystem, header: &mut Vec<u8>) -> Result<Vec<u8>> {
         let now = Instant::now();
         self.next = now + self.interval;
-        let info: serde_json::Value = serde_json::from_slice(&fs.read(&self.info)?)?;
-        let dimension = |name: &str| -> Result<u32> {
-            Ok(info[name]
-                .as_u64()
-                .ok_or_else(|| anyhow::anyhow!("missing {name}"))?
-                .try_into()?)
-        };
-        let (w, h) = (dimension("width")?, dimension("height")?);
+        let (w, h) = fs.frame_size(&self.path)?;
         let data = fs.read(&self.path)?;
         header.extend(w.to_be_bytes());
         header.extend(h.to_be_bytes());
