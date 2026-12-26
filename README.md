@@ -54,7 +54,7 @@ asked to close until it unmaps. Use the default `tiling` for multi-window apps.
 | `/windows` | list | Current toplevel IDs; increasing and never reused within a run |
 | `/windows/ID` | list | Window directory |
 | `/windows/ID/info` | read | JSON: ID, title, app_id, mapped state, tile geometry, focus |
-| `/windows/ID/ctl` | write | `focus` or `close` (request client shutdown) |
+| `/windows/ID/ctl` | write | `focus`, `release` (clear held inputs for this window), or `close` (request client shutdown) |
 | `/windows/ID/input` | write | One keyboard or pointer event |
 | `/windows/ID/frame.rgba` | read | RGBA8 of the mapped tile |
 | `/windows/ID/frame.ppm` | read | Composed image of the window's tile |

@@ -12,6 +12,17 @@ use smithay::{
 };
 
 impl App {
+    pub(super) fn release_input(&mut self, id: u64) -> Result<()> {
+        self.window(id)?;
+        if self.focused == Some(id) {
+            self.release_keys();
+        }
+        if self.pointer_window == Some(id) {
+            self.clear_pointer();
+        }
+        Ok(())
+    }
+
     pub(super) fn release_keys(&mut self) {
         let keyboard = self.seat.get_keyboard().unwrap();
         let time = self.start.elapsed().as_millis() as u32;

@@ -123,11 +123,12 @@ impl FileSystem for App {
                 let id = id.parse()?;
                 match data.trim() {
                     "focus" => self.focus(id),
+                    "release" => self.release_input(id),
                     "close" => {
                         self.window(id)?.surface.send_close();
                         Ok(())
                     }
-                    _ => bail!("expected focus or close"),
+                    _ => bail!("expected focus, release or close"),
                 }
             }
             _ => bail!("not a writable file or unsupported command: {path}"),

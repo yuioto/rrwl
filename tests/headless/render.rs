@@ -166,6 +166,20 @@ fn real_clients_render_tile_and_receive_filesystem_input() {
     assert_eq!(write_input(2, "motion 10 10"), 1);
     assert_eq!(write_input(2, "button 272 up"), 1);
     assert_eq!(write_input(1, "key 42 down"), 0);
+    let release = |id| {
+        req(serde_json::json!({"op":"write","path":format!("/windows/{id}/ctl"),"data":"release"}))
+            .0
+    };
+    assert_eq!(release(2), 0);
+    assert_eq!(write_input(1, "button 272 down"), 1);
+    assert_eq!(write_input(1, "key 42 down"), 1);
+    assert_eq!(release(1), 0);
+    assert_eq!(release(1), 0);
+    queue.roundtrip(&mut state).unwrap();
+    assert_eq!(state.depressed_modifiers, 0);
+    assert_eq!(write_input(1, "motion 10 10"), 0);
+    assert_eq!(write_input(1, "button 272 down"), 0);
+    assert_eq!(write_input(1, "key 42 down"), 0);
     let releases_before = state.button_releases;
     let leaves_before = state.pointer_leaves;
     state.paused.insert(0);
