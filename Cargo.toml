@@ -10,7 +10,7 @@ rustix = { version = "1", features = ["net", "process", "fs"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.157"
 signal-hook = "0.4.6"
-smithay = { version = "0.7", default-features = false, features = ["wayland_frontend", "renderer_pixman", "desktop"] }
+smithay = { version = "0.7", default-features = false, features = ["wayland_frontend", "renderer_pixman", "renderer_gl", "desktop"] }
 
 [dev-dependencies]
 wayland-client = "0.31"
