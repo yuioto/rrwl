@@ -23,6 +23,7 @@ struct Peer {
 pub struct Server {
     listener: crate::listener::LockedListener,
     peers: Vec<Peer>,
+    guarded: Vec<u64>,
     watch: Option<crate::readiness::Watch>,
     handle: smithay::reexports::calloop::LoopHandle<'static, bool>,
 }
@@ -36,6 +37,7 @@ impl Server {
             handle,
             listener: crate::listener::LockedListener::bind(path)?,
             peers: vec![],
+            guarded: vec![],
         })
     }
     pub(crate) fn deadline(&self, fs: &impl FileSystem) -> Option<Instant> {
@@ -73,8 +75,16 @@ impl Server {
             .iter()
             .filter(|p| p.subscription.is_some())
             .count();
-        self.peers
-            .retain_mut(|peer| peer.poll(fs, &mut subscriptions));
+        self.peers.retain_mut(|peer| {
+            let keep = peer.poll(fs, &mut subscriptions, &mut self.guarded);
+            if !keep && let Some(Subscription::Guard(id)) = peer.subscription {
+                // The owner can disappear without a final key-up (e.g. SIGKILL).
+                // A destroyed window has already dropped its input.
+                let _ = fs.write(&format!("/windows/{id}/ctl"), "release");
+                self.guarded.retain(|window| *window != id);
+            }
+            keep
+        });
         if self.peers.len() < 16 {
             if self.watch.is_none() {
                 self.watch = Some(crate::readiness::Watch::new(&self.listener, &self.handle)?);
@@ -89,7 +99,12 @@ impl Server {
     }
 }
 impl Peer {
-    fn poll(&mut self, fs: &mut impl FileSystem, subscriptions: &mut usize) -> bool {
+    fn poll(
+        &mut self,
+        fs: &mut impl FileSystem,
+        subscriptions: &mut usize,
+        guarded: &mut Vec<u64>,
+    ) -> bool {
         if (self.output.is_some() || self.subscription.is_none())
             && self.since.elapsed() > Duration::from_secs(5)
         {
@@ -121,6 +136,16 @@ impl Peer {
                 serde_json::from_slice::<Request>(&self.input[..end])
                     .map_err(Into::into)
                     .and_then(|r| match r {
+                        Request::Guard { window } => {
+                            ensure!(*subscriptions < 4, "too many subscriptions");
+                            ensure!(!guarded.contains(&window), "window already guarded");
+                            let mut sub = Subscription::Guard(window);
+                            let data = sub.sample(fs, &mut self.header)?;
+                            guarded.push(window);
+                            *subscriptions += 1;
+                            self.subscription = Some(sub);
+                            Ok(data)
+                        }
                         Request::Watch | Request::Stream { .. } => {
                             ensure!(*subscriptions < 4, "too many streams");
                             let mut sub = if let Request::Stream { path, fps } = r {

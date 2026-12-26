@@ -177,6 +177,32 @@ fn real_clients_render_tile_and_receive_filesystem_input() {
     assert_eq!(release(1), 0);
     queue.roundtrip(&mut state).unwrap();
     assert_eq!(state.depressed_modifiers, 0);
+    let guard_request = serde_json::json!({"op":"guard","window":1});
+    let mut guard = UnixStream::connect(runtime.path().join("rrwl/control.sock")).unwrap();
+    guard
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    writeln!(guard, "{guard_request}").unwrap();
+    let mut header = [1; 5];
+    guard.read_exact(&mut header).unwrap();
+    assert_eq!(header, [0; 5]);
+    assert_eq!(req(guard_request).0, 1);
+    assert_eq!(req(serde_json::json!({"op":"guard","window":999})).0, 1);
+    assert_eq!(write_input(1, "motion 10 10"), 0);
+    assert_eq!(write_input(1, "button 272 down"), 0);
+    assert_eq!(write_input(1, "key 42 down"), 0);
+    queue.roundtrip(&mut state).unwrap();
+    assert_ne!(state.depressed_modifiers, 0);
+    let before = state.button_releases;
+    drop(guard);
+    // A control request is a barrier for the earlier guard disconnect.
+    assert_eq!(
+        req(serde_json::json!({"op":"read","path":"/windows/1/info"})).0,
+        0
+    );
+    queue.roundtrip(&mut state).unwrap();
+    assert_eq!(state.button_releases, before + 1);
+    assert_eq!(state.depressed_modifiers, 0);
     assert_eq!(write_input(1, "motion 10 10"), 0);
     assert_eq!(write_input(1, "button 272 down"), 0);
     assert_eq!(write_input(1, "key 42 down"), 0);

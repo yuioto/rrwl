@@ -8,6 +8,7 @@ pub enum Request {
     List { path: String },
     Read { path: String },
     Write { path: String, data: String },
+    Guard { window: u64 },
     Watch,
     Stream { path: String, fps: u32 },
 }
@@ -35,8 +36,8 @@ pub trait FileSystem {
     fn write(&mut self, path: &str, data: &str) -> Result<()>;
     fn execute(&mut self, request: Request) -> Result<Vec<u8>> {
         match request {
-            Request::Watch | Request::Stream { .. } => {
-                bail!("stream requires a persistent connection")
+            Request::Watch | Request::Stream { .. } | Request::Guard { .. } => {
+                bail!("subscription requires a persistent connection")
             }
             Request::List { path } => {
                 Ok(format!("{}\n", self.list(&path)?.join("\n")).into_bytes())

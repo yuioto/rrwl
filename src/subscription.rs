@@ -48,6 +48,7 @@ impl Frames {
 pub(crate) enum Subscription {
     Capture(Frames),
     Windows(Option<u64>),
+    Guard(u64),
 }
 
 impl Subscription {
@@ -55,11 +56,16 @@ impl Subscription {
         match self {
             Self::Capture(frames) => Some(frames.next),
             Self::Windows(last) => (*last != Some(fs.window_revision())).then(Instant::now),
+            Self::Guard(_) => None,
         }
     }
     pub fn sample(&mut self, fs: &mut impl FileSystem, header: &mut Vec<u8>) -> Result<Vec<u8>> {
         match self {
             Self::Capture(frames) => frames.frame(fs, header),
+            Self::Guard(window) => {
+                fs.stat(&format!("/windows/{window}/input"))?;
+                Ok(Vec::new())
+            }
             Self::Windows(last) => {
                 let revision = fs.window_revision();
                 let mut windows = Vec::new();

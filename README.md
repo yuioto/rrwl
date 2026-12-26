@@ -86,6 +86,11 @@ using the status/length framing below. Close the socket to unsubscribe.
   pixel bytes follow. Timing measures compositor samples. Static content
   yields repeated pixels. An unmapped or removed target ends the stream with
   an error response.
+* `{"op":"guard","window":1}` acknowledges with an empty success response.
+  Keep that socket open while sending input on separate connections. On
+  disconnect, including abrupt termination, rrwl releases this window's
+  keys and pointer buttons and clears its pointer focus. Only one guard
+  per window is allowed. This does not exclude other local input writers.
 * Up to four subscriptions share the 16 connection slots. Each peer holds at
   most one pending response. Late consumers skip sample times. Rendering and
   pixel readback still run on the compositor thread. Use the benchmark to
