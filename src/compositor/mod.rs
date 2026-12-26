@@ -1,5 +1,4 @@
 use smithay::{
-    backend::renderer::pixman::PixmanRenderer,
     input::{Seat, SeatState},
     output::Output,
     utils::Rectangle,
@@ -76,7 +75,7 @@ struct App {
     size: (i32, i32),
     start: Instant,
     running: bool,
-    renderer: PixmanRenderer,
+    renderer: render::Backend,
 }
 
 #[derive(Default)]

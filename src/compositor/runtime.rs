@@ -2,7 +2,6 @@ use super::{App, ClientState};
 use crate::transport;
 use anyhow::{Result, ensure};
 use smithay::{
-    backend::renderer::pixman::PixmanRenderer,
     input::SeatState,
     output::{Mode, Output, PhysicalProperties, Subpixel},
     reexports::wayland_server::{Display, ListeningSocket},
@@ -102,8 +101,7 @@ pub fn run(runtime: &Path, socket: &Path, width: i32, height: i32) -> Result<()>
     let mut seat = seat_state.new_wl_seat(&dh, "filesystem");
     seat.add_keyboard(Default::default(), 200, 25)?;
     seat.add_pointer();
-    let renderer = PixmanRenderer::new()?;
-    let dmabuf_state = super::dmabuf::initialize(&dh, &renderer)?;
+    let (renderer, dmabuf_state) = super::dmabuf::initialize(&dh)?;
     let mut app = App {
         fullscreen,
         display_name,

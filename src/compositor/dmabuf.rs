@@ -1,10 +1,11 @@
-//! Optional Linux GPU clients. Composition and readback remain on Pixman.
-use super::App;
+//! Opt-in Linux GPU clients and offscreen rendering on the chosen DRM device.
+use super::{App, render::Backend};
 use anyhow::{Context, Result, ensure};
 use smithay::{
     backend::{
         allocator::{Buffer, Format, Fourcc, Modifier, dmabuf::Dmabuf},
-        renderer::{ImportDma, Renderer, pixman::PixmanRenderer},
+        egl::{EGLContext, EGLDevice, EGLDisplay},
+        renderer::{ImportDma, Renderer, gles::GlesRenderer, pixman::PixmanRenderer},
     },
     delegate_dmabuf,
     reexports::wayland_server::DisplayHandle,
@@ -22,7 +23,7 @@ fn supported(format: &Format) -> bool {
         )
 }
 
-pub(super) fn initialize(dh: &DisplayHandle, renderer: &PixmanRenderer) -> Result<DmabufState> {
+pub(super) fn initialize(dh: &DisplayHandle) -> Result<(Backend, DmabufState)> {
     let mut state = DmabufState::new();
     if let Some(node) = std::env::var_os("RRWL_RENDER_NODE") {
         let meta = std::fs::metadata(&node).context("invalid RRWL_RENDER_NODE")?;
@@ -33,13 +34,27 @@ pub(super) fn initialize(dh: &DisplayHandle, renderer: &PixmanRenderer) -> Resul
                 && (128..192).contains(&rustix::fs::minor(device)),
             "RRWL_RENDER_NODE must point to a DRM render node"
         );
+        let egl_device = EGLDevice::enumerate()?
+            .find(|gpu| {
+                gpu.render_device_path()
+                    .ok()
+                    .and_then(|p| p.metadata().ok())
+                    .is_some_and(|m| m.rdev() == device)
+            })
+            .context("no EGL device for RRWL_RENDER_NODE")?;
+        // SAFETY: Smithay is the sole owner of EGL displays in this process.
+        let display = unsafe { EGLDisplay::new(egl_device)? };
+        let context = EGLContext::new(&display)?;
+        // SAFETY: the new context is only ever used on this event-loop thread.
+        let renderer = unsafe { GlesRenderer::new(context)? };
         let formats = renderer.dmabuf_formats();
         let feedback =
             DmabufFeedbackBuilder::new(device, formats.iter().copied().filter(supported))
                 .build()?;
         state.create_global_with_default_feedback::<App>(dh, &feedback);
+        return Ok((Backend::Gpu(Box::new(renderer)), state));
     }
-    Ok(state)
+    Ok((Backend::Cpu(PixmanRenderer::new()?), state))
 }
 
 fn valid_layout(buffer: &Dmabuf) -> bool {
@@ -61,7 +76,11 @@ impl DmabufHandler for App {
 
     fn dmabuf_imported(&mut self, _: &DmabufGlobal, buffer: Dmabuf, reply: ImportNotifier) {
         // A headless session may go a long time without a screenshot.
-        let _ = self.renderer.cleanup_texture_cache();
+        let Backend::Gpu(renderer) = &mut self.renderer else {
+            reply.failed();
+            return;
+        };
+        let _ = renderer.cleanup_texture_cache();
         if !valid_layout(&buffer) {
             eprintln!(
                 "rrwl: unsupported DMA-BUF {:?} {:?}, planes {}, offset {:?}, stride {:?}, inverted {}",
@@ -73,7 +92,7 @@ impl DmabufHandler for App {
                 buffer.y_inverted()
             );
             reply.failed();
-        } else if let Err(err) = self.renderer.import_dmabuf(&buffer, None) {
+        } else if let Err(err) = renderer.import_dmabuf(&buffer, None) {
             eprintln!("rrwl: DMA-BUF import failed: {err}");
             reply.failed();
         } else {
