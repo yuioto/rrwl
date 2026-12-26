@@ -1,5 +1,19 @@
 //! Bind local applications to an existing rrwl display. An Xwayland session
 //! survives gaps between clients while the caller holds the display handle.
+//!
+//! ```no_run
+//! use rrwl::launch::{ClientDisplay, Mode};
+//! use std::{path::Path, process::Command};
+//!
+//! let socket = std::env::var("RRWL_SOCKET")?;
+//! let mut display = ClientDisplay::connect(Path::new(&socket), Mode::Xwayland)?;
+//! for program in ["/opt/games/launcher", "/opt/games/game"] {
+//!     display.check()?;
+//!     let status = display.configure(&mut Command::new(program)).status()?;
+//!     if !status.success() { break; }
+//! }
+//! # Ok::<(), anyhow::Error>(())
+//! ```
 use crate::{transport, vfs::Request};
 use anyhow::{Context, Result, ensure};
 use rustix::event::{PollFd, PollFlags, poll};
@@ -20,9 +34,12 @@ struct Output {
     renderer: String,
 }
 
+/// The protocol used by applications launched on this display.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
+    /// Connect a native client to the compositor's Wayland socket.
     Wayland,
+    /// Run a private rootful X server shared by this handle's X11 clients.
     Xwayland,
 }
 
