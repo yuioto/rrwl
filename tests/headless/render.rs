@@ -126,6 +126,12 @@ fn real_clients_render_tile_and_receive_filesystem_input() {
     );
     assert_eq!(req(serde_json::json!({"op":"read","path":"/../ctl"})).0, 1);
     let ninep = std::cell::RefCell::new(Ninep::connect(runtime.path()));
+    let raw = ninep.borrow_mut().open("/windows/2/frame.rgba", 0).unwrap();
+    assert_eq!(
+        ninep.borrow_mut().read(raw, 0, 4).unwrap(),
+        [0, 255, 0, 255]
+    );
+    ninep.borrow_mut().clunk(raw).unwrap();
     let snapshot = ninep.borrow_mut().open("/windows/2/frame.ppm", 0).unwrap();
     let initial = ninep.borrow_mut().read(snapshot, 0, 8192).unwrap();
     assert!(initial.starts_with(b"P6\n64 48\n255\n"));
@@ -204,12 +210,32 @@ fn real_clients_render_tile_and_receive_filesystem_input() {
     assert_eq!(write_input(2, "motion 10 10"), 0);
     assert_eq!(write_input(2, "button 272 down"), 0);
     assert_eq!(write_input(2, "key 42 down"), 0);
+    use std::io::{Read, Write};
+    let mut watcher = UnixStream::connect(runtime.path().join("rrwl/control.sock")).unwrap();
+    watcher
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    watcher.write_all(b"{\"op\":\"watch\"}\n").unwrap();
+    let mut next = || {
+        let mut head = [0; 5];
+        watcher.read_exact(&mut head).unwrap();
+        assert_eq!(head[0], 0);
+        let mut bytes = vec![0; u32::from_be_bytes(head[1..].try_into().unwrap()) as usize];
+        watcher.read_exact(&mut bytes).unwrap();
+        serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()
+    };
+    let before = next();
+    assert_eq!(before["windows"].as_array().unwrap().len(), 2);
     windows[1].0.destroy();
     windows[1].1.destroy();
     state.surfaces[1].destroy();
     for _ in 0..3 {
         queue.roundtrip(&mut state).unwrap();
     }
+    let after = next();
+    assert!(after["revision"].as_u64() > before["revision"].as_u64());
+    assert_eq!(after["windows"].as_array().unwrap().len(), 1);
+    assert_eq!(after["windows"][0]["width"], 128);
     assert_eq!(state.sizes[0], (128, 48));
     assert!(ninep.borrow_mut().read(snapshot, 0, 1).is_err());
     ninep.borrow_mut().clunk(snapshot).unwrap();
