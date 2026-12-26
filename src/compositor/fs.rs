@@ -90,9 +90,15 @@ impl FileSystem for App {
     }
     fn read(&mut self, path: &str) -> Result<Vec<u8>> {
         match components(path)?.as_slice() {
-            ["output", "info"] => Ok(serde_json::to_vec(
-                &serde_json::json!({"width": self.size.0, "height": self.size.1, "refresh_mhz": 60000, "wayland_display": self.display_name,"layout":if self.fullscreen {"fullscreen"}else{"tiling"}}),
-            )?),
+            ["output", "info"] => Ok(serde_json::to_vec(&serde_json::json!({
+                "width": self.size.0, "height": self.size.1, "refresh_mhz": 60000,
+                "wayland_display": self.display_name,
+                "layout": if self.fullscreen {"fullscreen"}else{"tiling"},
+                "renderer": match self.renderer {
+                    super::render::Backend::Cpu(_) => "pixman",
+                    super::render::Backend::Gpu(_) => "gles",
+                }
+            }))?),
             ["output", "frame.ppm"] => self.screenshot(None, false),
             ["output", "frame.rgba"] => self.screenshot(None, true),
             ["windows", id, file] => {
