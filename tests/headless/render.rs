@@ -87,6 +87,15 @@ fn real_clients_render_tile_and_receive_filesystem_input() {
         &ppm[header.len() + 64 * 3..header.len() + 65 * 3],
         &[0, 255, 0]
     );
+    for (path, width, color) in [
+        ("/output/frame.rgba", 128, [255, 0, 0, 255]),
+        ("/windows/2/frame.rgba", 64, [0, 255, 0, 255]),
+    ] {
+        let (status, frame) = req(serde_json::json!({"op":"read","path":path}));
+        assert_eq!(status, 0);
+        assert_eq!(frame.len(), width * 48 * 4);
+        assert_eq!(&frame[..4], &color);
+    }
     for data in [
         "key 30 down",
         "key 30 up",

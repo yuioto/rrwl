@@ -10,6 +10,7 @@ impl FileSystem for App {
             ["output"] => (2, true, false),
             ["output", "info"] => (3, false, false),
             ["output", "frame.ppm"] => (4, false, false),
+            ["output", "frame.rgba"] => (6, false, false),
             ["windows"] => (5, true, false),
             ["windows", id] | ["windows", id, _] => {
                 let number: u64 = id.parse()?;
@@ -21,6 +22,7 @@ impl FileSystem for App {
                     [_, _, "ctl"] => 2,
                     [_, _, "input"] => 3,
                     [_, _, "frame.ppm"] => 4,
+                    [_, _, "frame.rgba"] => 5,
                     _ => bail!("file does not exist: {path}"),
                 };
                 let id = number
@@ -33,8 +35,8 @@ impl FileSystem for App {
         };
         let length = if directory || writable {
             0
-        } else if path.ends_with("/frame.ppm") {
-            let size = if path == "/output/frame.ppm" {
+        } else if path.ends_with("/frame.ppm") || path.ends_with("/frame.rgba") {
+            let size = if path.starts_with("/output/") {
                 self.size
             } else {
                 let parts = components(path)?;
@@ -43,6 +45,8 @@ impl FileSystem for App {
             };
             if size.0 == 0 || size.1 == 0 {
                 0
+            } else if path.ends_with(".rgba") {
+                size.0 as u64 * size.1 as u64 * 4
             } else {
                 format!("P6\n{} {}\n255\n", size.0, size.1).len() as u64
                     + size.0 as u64 * size.1 as u64 * 3
@@ -62,11 +66,13 @@ impl FileSystem for App {
     fn list(&self, path: &str) -> Result<Vec<String>> {
         let names: Vec<String> = match components(path)?.as_slice() {
             [] => ["ctl", "output", "windows"].map(String::from).to_vec(),
-            ["output"] => ["info", "frame.ppm"].map(String::from).to_vec(),
+            ["output"] => ["info", "frame.ppm", "frame.rgba"]
+                .map(String::from)
+                .to_vec(),
             ["windows"] => self.windows.iter().map(|w| w.id.to_string()).collect(),
             ["windows", id] => {
                 self.window(id.parse()?)?;
-                ["info", "ctl", "input", "frame.ppm"]
+                ["info", "ctl", "input", "frame.ppm", "frame.rgba"]
                     .map(String::from)
                     .to_vec()
             }
@@ -79,17 +85,18 @@ impl FileSystem for App {
             ["output", "info"] => Ok(serde_json::to_vec(
                 &serde_json::json!({"width": self.size.0, "height": self.size.1, "refresh_mhz": 60000, "wayland_display": self.display_name,"layout":if self.fullscreen {"fullscreen"}else{"tiling"}}),
             )?),
-            ["output", "frame.ppm"] => self.screenshot(None),
+            ["output", "frame.ppm"] => self.screenshot(None, false),
+            ["output", "frame.rgba"] => self.screenshot(None, true),
             ["windows", id, file] => {
                 let w = self.window(id.parse()?)?;
                 match *file {
                     "info" => Ok(serde_json::to_vec(
                         &serde_json::json!({"id": w.id, "mapped": w.mapped, "title": w.metadata().0, "app_id": w.metadata().1, "x": w.rect.loc.x, "y": w.rect.loc.y, "width": w.rect.size.w, "height": w.rect.size.h, "focused": self.focused == Some(w.id)}),
                     )?),
-                    "frame.ppm" => {
+                    "frame.ppm" | "frame.rgba" => {
                         ensure!(w.mapped, "window is not mapped");
                         let rect = w.rect;
-                        self.screenshot(Some(rect))
+                        self.screenshot(Some(rect), *file == "frame.rgba")
                     }
                     _ => bail!("not a readable file: {path}"),
                 }

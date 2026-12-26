@@ -83,7 +83,8 @@ impl Server {
                         Ok(data) => (0, data),
                         Err(e) => (1, e.to_string().into_bytes()),
                     };
-                    let mut output = vec![status];
+                    let mut output = Vec::with_capacity(5 + payload.len());
+                    output.push(status);
                     output.extend_from_slice(&(payload.len() as u32).to_be_bytes());
                     output.extend(payload);
                     peer.output = Some(output);
@@ -124,7 +125,7 @@ pub fn call(socket: &Path, request: &Request) -> Result<Vec<u8>> {
     let mut header = [0; 5];
     stream.read_exact(&mut header)?;
     let size = u32::from_be_bytes(header[1..].try_into()?) as usize;
-    ensure!(size <= 64 * 1024 * 1024, "response too large");
+    ensure!(size <= 64 * 1024 * 1024 + 32, "response too large");
     let mut data = vec![0; size];
     stream.read_exact(&mut data)?;
     if header[0] != 0 {

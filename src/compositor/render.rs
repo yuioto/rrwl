@@ -21,6 +21,7 @@ impl App {
     pub(super) fn screenshot(
         &mut self,
         crop: Option<Rectangle<i32, smithay::utils::Logical>>,
+        raw: bool,
     ) -> Result<Vec<u8>> {
         let size = self.size.into();
         let mut image = self.renderer.create_buffer(Fourcc::Argb8888, size)?;
@@ -59,6 +60,17 @@ impl App {
             .renderer
             .copy_framebuffer(&target, region, Fourcc::Abgr8888)?;
         let bytes = self.renderer.map_texture(&mapping)?;
+        if raw {
+            let rgba = bytes.to_vec();
+            #[cfg(target_endian = "big")]
+            let mut rgba = rgba;
+            #[cfg(target_endian = "big")]
+            for pixel in rgba.chunks_exact_mut(4) {
+                pixel.reverse();
+            }
+            debug_assert_eq!(rgba.len(), (region.size.w * region.size.h * 4) as usize);
+            return Ok(rgba);
+        }
         let mut ppm = format!("P6\n{} {}\n255\n", region.size.w, region.size.h).into_bytes();
         for pixel in bytes.as_chunks::<4>().0 {
             #[cfg(target_endian = "little")]
