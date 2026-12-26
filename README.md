@@ -243,10 +243,14 @@ a local HTML page, checking a 720p frame, a click, the changed pixel color
 and a keyboard event. No game, account or existing browser session is used.
 
 ```sh
-cargo test
+cargo build --locked
+cargo test --locked
 cargo fmt --check
-cargo clippy --all-targets -- -D warnings
+cargo clippy --locked --all-targets -- -D warnings
 ```
+
+For optional dependency checks, install the corresponding Cargo subcommands
+and run `cargo audit`, `cargo machete` or `cargo outdated`.
 
 Integration tests start a real headless server and wayland-client clients, submit shared-memory frames, and check two-window tiling, screenshot pixels with geometry offsets, keyboard and pointer events, invalid paths and input, retiling after window destruction, and shutdown cleanup. They also cover signal handling, restart recovery, and preservation of existing files and active listeners. Tests require permission to create local Unix sockets. Scheduling regressions check concurrent 9P, JSON, and Wayland roundtrips without frame pacing, and partial-request timeouts while no frame timer is active. The latency check uses a generous one-second budget for 128 local 9P reads; severely overloaded test hosts can exceed it.
 
