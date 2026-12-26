@@ -8,8 +8,11 @@ use wayland_client::{
 };
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 
+use wayland_protocols::wp::viewporter::client::{wp_viewport, wp_viewporter};
+
 #[derive(Default)]
 pub(crate) struct State {
+    pub(crate) viewporter: Option<wp_viewporter::WpViewporter>,
     pub(crate) compositor: Option<wl_compositor::WlCompositor>,
     pub(crate) shm: Option<wl_shm::WlShm>,
     pub(crate) wm: Option<xdg_wm_base::XdgWmBase>,
@@ -44,6 +47,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
         {
             match interface.as_str() {
                 "wl_compositor" => s.compositor = Some(registry.bind(name, version.min(4), qh, ())),
+                "wp_viewporter" => s.viewporter = Some(registry.bind(name, 1, qh, ())),
                 "wl_shm" => s.shm = Some(registry.bind(name, 1, qh, ())),
                 "xdg_wm_base" => s.wm = Some(registry.bind(name, version.min(6), qh, ())),
                 "wl_seat" => {
@@ -211,3 +215,5 @@ delegate_noop!(State: ignore wl_surface::WlSurface);
 delegate_noop!(State: ignore wl_shm::WlShm);
 delegate_noop!(State: ignore wl_shm_pool::WlShmPool);
 delegate_noop!(State: ignore wl_seat::WlSeat);
+delegate_noop!(State: ignore wp_viewporter::WpViewporter);
+delegate_noop!(State: ignore wp_viewport::WpViewport);

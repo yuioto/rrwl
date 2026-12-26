@@ -96,6 +96,27 @@ fn real_clients_render_tile_and_receive_filesystem_input() {
         assert_eq!(frame.len(), width * 48 * 4);
         assert_eq!(&frame[..4], &color);
     }
+    // Crop the blue border pixel and scale it across the first surface.
+    let viewport = state
+        .viewporter
+        .as_ref()
+        .unwrap()
+        .get_viewport(&state.surfaces[0], &qh, ());
+    viewport.set_source(0., 0., 1., 1.);
+    viewport.set_destination(68, 52);
+    state.surfaces[0].commit();
+    queue.roundtrip(&mut state).unwrap();
+    let (status, pixels) = req(serde_json::json!({"op":"read","path":"/windows/1/frame.rgba"}));
+    assert_eq!(status, 0);
+    let middle = (24 * 64 + 32) * 4;
+    assert!(
+        pixels[middle + 2] > 240,
+        "scaled blue pixel: {:?}",
+        &pixels[middle..middle + 4]
+    );
+    viewport.destroy();
+    state.surfaces[0].commit();
+    queue.roundtrip(&mut state).unwrap();
     for data in [
         "key 30 down",
         "key 30 up",
