@@ -43,15 +43,19 @@ def check(root, xwayland):
             "--suppress_popups",
         ]
         if xwayland:
-            env["RRWL_BIN"] = str(RRWL)
             # Simulate a short-lived launcher followed by a new X client.
             args[:0] = [
-                str(Path(__file__).resolve().with_name("with-xwayland.py")),
+                str(RRWL),
+                "run",
+                "--xwayland",
+                "--",
                 "sh",
                 "-ec",
                 'vkcube --wsi xcb --c 3 --suppress_popups && exec "$@"',
                 "check-xcb",
             ]
+        else:
+            args[:0] = [str(RRWL), "run", "--"]
         cube = sp.Popen(args, env=env, cwd=root)
         samples = set()
         deadline = time.monotonic() + 12
