@@ -88,6 +88,7 @@ impl App {
         self.retile();
     }
     pub(super) fn retile(&mut self) {
+        self.window_revision += 1;
         let count = self.windows.iter().filter(|w| w.mapped).count();
         let rects = tiles(self.size.0, self.size.1, count);
         let layout_changed = self

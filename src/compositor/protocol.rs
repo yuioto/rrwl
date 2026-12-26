@@ -135,7 +135,14 @@ impl XdgShellHandler for App {
     fn xdg_shell_state(&mut self) -> &mut XdgShellState {
         &mut self.xdg_shell_state
     }
+    fn title_changed(&mut self, _: ToplevelSurface) {
+        self.window_revision += 1;
+    }
+    fn app_id_changed(&mut self, _: ToplevelSurface) {
+        self.window_revision += 1;
+    }
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
+        self.window_revision += 1;
         let id = self.next_id;
         self.next_id += 1;
         self.windows.push(Window {
@@ -151,6 +158,7 @@ impl XdgShellHandler for App {
         };
         self.unmap(index);
         self.windows.remove(index);
+        self.window_revision += 1;
     }
     // The minimal desktop explicitly dismisses popups instead of leaving clients waiting.
     fn new_popup(&mut self, surface: PopupSurface, _: PositionerState) {

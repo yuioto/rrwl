@@ -1,5 +1,5 @@
 //! Bounded, nonblocking Unix transport for the virtual filesystem.
-use crate::subscription::Subscription;
+use crate::subscription::{Frames, Subscription};
 use crate::vfs::{FileSystem, Request};
 use anyhow::{Result, bail, ensure};
 use std::{
@@ -37,12 +37,12 @@ impl Server {
             peers: vec![],
         })
     }
-    pub(crate) fn deadline(&self) -> Option<Instant> {
+    pub(crate) fn deadline(&self, fs: &impl FileSystem) -> Option<Instant> {
         self.peers
             .iter()
-            .map(|p| match (&p.subscription, &p.output) {
-                (Some(sub), None) => sub.next,
-                _ => p.since + Duration::from_secs(5),
+            .filter_map(|p| match (&p.subscription, &p.output) {
+                (Some(sub), None) => sub.deadline(fs),
+                _ => Some(p.since + Duration::from_secs(5)),
             })
             .min()
     }
@@ -103,10 +103,10 @@ impl Peer {
                 Err(_) => return false,
             }
             let result = if let Some(sub) = &mut self.subscription {
-                if Instant::now() < sub.next {
+                if sub.deadline(fs).is_none_or(|next| Instant::now() < next) {
                     return true;
                 }
-                sub.frame(fs)
+                sub.sample(fs)
             } else {
                 if self.input.len() > MAX_REQUEST {
                     return false;
@@ -117,10 +117,14 @@ impl Peer {
                 serde_json::from_slice::<Request>(&self.input[..end])
                     .map_err(Into::into)
                     .and_then(|r| match r {
-                        Request::Stream { path, fps } => {
+                        Request::Watch | Request::Stream { .. } => {
                             ensure!(*subscriptions < 4, "too many streams");
-                            let mut sub = Subscription::new(path, fps)?;
-                            let data = sub.frame(fs)?;
+                            let mut sub = if let Request::Stream { path, fps } = r {
+                                Subscription::Capture(Frames::new(path, fps)?)
+                            } else {
+                                Subscription::Windows(None)
+                            };
+                            let data = sub.sample(fs)?;
                             *subscriptions += 1;
                             self.subscription = Some(sub);
                             Ok(data)

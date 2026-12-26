@@ -113,6 +113,7 @@ pub fn run(runtime: &Path, socket: &Path, width: i32, height: i32) -> Result<()>
         output,
         windows: vec![],
         next_id: 1,
+        window_revision: 0,
         focused: None,
         pointer_window: None,
         pressed_buttons: BTreeSet::new(),
@@ -145,7 +146,7 @@ pub fn run(runtime: &Path, socket: &Path, width: i32, height: i32) -> Result<()>
         display.flush_clients()?;
         if app.running {
             let timeout = control
-                .deadline()
+                .deadline(&app)
                 .into_iter()
                 .chain(ninep.deadline())
                 .min()

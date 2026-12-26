@@ -3,7 +3,7 @@ use crate::vfs::{FileSystem, components};
 use anyhow::{Result, ensure};
 use std::time::{Duration, Instant};
 
-pub(crate) struct Subscription {
+pub(crate) struct Frames {
     pub next: Instant,
     start: Instant,
     interval: Duration,
@@ -12,7 +12,7 @@ pub(crate) struct Subscription {
     info: String,
 }
 
-impl Subscription {
+impl Frames {
     pub fn new(path: String, fps: u32) -> Result<Self> {
         ensure!((1..=60).contains(&fps), "fps must be between 1 and 60");
         ensure!(
@@ -52,5 +52,36 @@ impl Subscription {
         data.extend((now.duration_since(self.start).as_micros() as u64).to_be_bytes());
         self.seq += 1;
         Ok(data)
+    }
+}
+
+pub(crate) enum Subscription {
+    Capture(Frames),
+    Windows(Option<u64>),
+}
+
+impl Subscription {
+    pub fn deadline(&self, fs: &impl FileSystem) -> Option<Instant> {
+        match self {
+            Self::Capture(frames) => Some(frames.next),
+            Self::Windows(last) => (*last != Some(fs.window_revision())).then(Instant::now),
+        }
+    }
+    pub fn sample(&mut self, fs: &mut impl FileSystem) -> Result<Vec<u8>> {
+        match self {
+            Self::Capture(frames) => frames.frame(fs),
+            Self::Windows(last) => {
+                let revision = fs.window_revision();
+                let mut windows = Vec::new();
+                for id in fs.list("/windows")? {
+                    let info = fs.read(&format!("/windows/{id}/info"))?;
+                    windows.push(serde_json::from_slice::<serde_json::Value>(&info)?);
+                }
+                *last = Some(revision);
+                Ok(serde_json::to_vec(
+                    &serde_json::json!({"revision":revision,"windows":windows}),
+                )?)
+            }
+        }
     }
 }

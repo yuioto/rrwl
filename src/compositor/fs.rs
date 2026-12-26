@@ -3,6 +3,9 @@ use crate::vfs::{FileSystem, Input, Metadata, components};
 use anyhow::{Result, bail, ensure};
 
 impl FileSystem for App {
+    fn window_revision(&self) -> u64 {
+        self.window_revision
+    }
     fn stat(&mut self, path: &str) -> Result<Metadata> {
         let (id, directory, writable) = match components(path)?.as_slice() {
             [] => (0, true, false),

@@ -66,6 +66,7 @@ struct App {
     output: Output,
     windows: Vec<Window>,
     next_id: u64,
+    window_revision: u64,
     focused: Option<u64>,
     pointer_window: Option<u64>,
     pressed_buttons: BTreeSet<u32>,

@@ -8,6 +8,7 @@ pub enum Request {
     List { path: String },
     Read { path: String },
     Write { path: String, data: String },
+    Watch,
     Stream { path: String, fps: u32 },
 }
 
@@ -22,13 +23,18 @@ pub struct Metadata {
 }
 
 pub trait FileSystem {
+    fn window_revision(&self) -> u64 {
+        0
+    }
     fn stat(&mut self, path: &str) -> Result<Metadata>;
     fn list(&self, path: &str) -> Result<Vec<String>>;
     fn read(&mut self, path: &str) -> Result<Vec<u8>>;
     fn write(&mut self, path: &str, data: &str) -> Result<()>;
     fn execute(&mut self, request: Request) -> Result<Vec<u8>> {
         match request {
-            Request::Stream { .. } => bail!("stream requires a persistent connection"),
+            Request::Watch | Request::Stream { .. } => {
+                bail!("stream requires a persistent connection")
+            }
             Request::List { path } => {
                 Ok(format!("{}\n", self.list(&path)?.join("\n")).into_bytes())
             }
