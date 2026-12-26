@@ -216,43 +216,53 @@ fn connect(socket: &Path, request: &Request) -> Result<UnixStream> {
 /// Forward raw pixels or newline-delimited snapshots until the consumer exits.
 pub fn follow(socket: &Path, request: &Request, mut out: impl Write) -> Result<()> {
     let mut stream = connect(socket, request)?;
-    let mut size = None;
+    let mut frames = FrameHeader::default();
     if matches!(request, Request::Watch) {
         stream.set_read_timeout(None)?;
     }
     loop {
         let mut data = receive(&mut stream)?;
-        if matches!(request, Request::Watch) {
+        let bytes = if matches!(request, Request::Watch) {
             data.push(b'\n');
+            &data[..]
         } else {
-            ensure!(data.len() >= 24, "short frame");
-            let pixels = data.len() - 24;
-            let w = u32::from_be_bytes(data[..4].try_into()?);
-            let h = u32::from_be_bytes(data[4..8].try_into()?);
-            ensure!(
-                (1..=4096).contains(&w)
-                    && (1..=4096).contains(&h)
-                    && pixels == (w * h * 4) as usize,
-                "invalid frame size"
-            );
-            ensure!(
-                *size.get_or_insert((w, h)) == (w, h),
-                "frame dimensions changed"
-            );
-        }
-        if let Err(e) = out
-            .write_all(if matches!(request, Request::Watch) {
-                &data
-            } else {
-                &data[24..]
-            })
-            .and_then(|_| out.flush())
-        {
+            frames.check(&data)?;
+            &data[24..]
+        };
+        if let Err(e) = out.write_all(bytes).and_then(|_| out.flush()) {
             if e.kind() == ErrorKind::BrokenPipe {
                 return Ok(());
             }
             return Err(e.into());
         }
+    }
+}
+
+#[derive(Default)]
+struct FrameHeader {
+    size: Option<(u32, u32)>,
+    next: u64,
+}
+
+impl FrameHeader {
+    fn check(&mut self, data: &[u8]) -> Result<()> {
+        ensure!(data.len() >= 24, "short frame");
+        let w = u32::from_be_bytes(data[..4].try_into()?);
+        let h = u32::from_be_bytes(data[4..8].try_into()?);
+        let seq = u64::from_be_bytes(data[8..16].try_into()?);
+        ensure!(
+            (1..=4096).contains(&w)
+                && (1..=4096).contains(&h)
+                && data.len() - 24 == (w * h * 4) as usize,
+            "invalid frame size"
+        );
+        ensure!(seq == self.next, "invalid frame sequence");
+        ensure!(
+            *self.size.get_or_insert((w, h)) == (w, h),
+            "frame dimensions changed"
+        );
+        self.next += 1;
+        Ok(())
     }
 }
 
@@ -267,4 +277,21 @@ fn receive(stream: &mut UnixStream) -> Result<Vec<u8>> {
         bail!("{}", String::from_utf8_lossy(&data));
     }
     Ok(data)
+}
+
+#[test]
+fn reject_missing_pixels_sequence_gaps_and_resize() {
+    let mut header = FrameHeader::default();
+    let mut data = [0; 32];
+    data[3] = 2;
+    data[7] = 1;
+    assert!(header.check(&data[..23]).is_err());
+    assert!(header.check(&data[..31]).is_err());
+    header.check(&data).unwrap();
+    assert!(header.check(&data).is_err());
+    data[15] = 2;
+    assert!(header.check(&data).is_err());
+    data[15] = 1;
+    data.swap(3, 7);
+    assert!(header.check(&data).is_err());
 }
