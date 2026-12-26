@@ -1,0 +1,167 @@
+//! Opt-in checks with real applications on a private 720p display.
+use crate::support::{Server, serve};
+use anyhow::{Context, Result, ensure};
+use rrwl::{transport, vfs::Request};
+use std::{
+    env, fs,
+    os::unix::process::CommandExt,
+    path::Path,
+    process::{Child, Command},
+    thread,
+    time::{Duration, Instant},
+};
+
+fn rrwl(root: &Path) -> Command {
+    let binary = env::var_os("RRWL_BIN").unwrap_or_else(|| env!("CARGO_BIN_EXE_rrwl").into());
+    let mut cmd = Command::new(std::path::absolute(binary).unwrap());
+    cmd.current_dir(root)
+        .env("XDG_RUNTIME_DIR", root)
+        .env_remove("RRWL_INSTANCE")
+        .env_remove("RRWL_SOCKET")
+        .env_remove("RRWL_9P_SOCKET")
+        .env_remove("WAYLAND_SOCKET")
+        .env_remove("WAYLAND_DISPLAY")
+        .env_remove("DISPLAY")
+        .env_remove("XAUTHORITY");
+    cmd
+}
+
+fn fullscreen(root: &Path) -> Server {
+    serve(rrwl(root), root, "fullscreen", ["1280", "720"])
+}
+
+fn call(root: &Path, request: Request) -> Result<Vec<u8>> {
+    transport::call(&root.join("rrwl/control.sock"), &request)
+}
+
+fn read(root: &Path, path: &str) -> Result<Vec<u8>> {
+    call(root, Request::Read { path: path.into() })
+}
+
+fn mapped(root: &Path, title: &str) -> Result<bool> {
+    let ids = call(
+        root,
+        Request::List {
+            path: "/windows".into(),
+        },
+    )?;
+    if ids != b"1\n" {
+        return Ok(false);
+    }
+    let info: serde_json::Value = serde_json::from_slice(&read(root, "/windows/1/info")?)?;
+    Ok(info["mapped"] == true && info["title"].as_str().unwrap_or("").contains(title))
+}
+
+struct App(Child);
+
+impl App {
+    fn spawn(cmd: &mut Command) -> Result<Self> {
+        Ok(Self(
+            cmd.process_group(0)
+                .spawn()
+                .with_context(|| format!("start {cmd:?}"))?,
+        ))
+    }
+
+    fn until(&mut self, event: &str, check: impl Fn() -> Result<bool>) -> Result<()> {
+        let start = Instant::now();
+        loop {
+            ensure!(
+                self.0.try_wait()?.is_none(),
+                "application exited before {event}"
+            );
+            if check()? {
+                return Ok(());
+            }
+            ensure!(
+                start.elapsed() < Duration::from_secs(10),
+                "timeout waiting for {event}"
+            );
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        use rustix::process::{Pid, Signal, kill_process, kill_process_group};
+        if let Ok(None) = self.0.try_wait()
+            && let Some(pid) = Pid::from_raw(self.0.id() as i32)
+        {
+            // Let rrwl run close its own client and private X server first.
+            let _ = kill_process(pid, Signal::TERM);
+            for _ in 0..100 {
+                if let Ok(Some(_)) = self.0.try_wait() {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+            let _ = kill_process_group(pid, Signal::KILL);
+            let _ = self.0.wait();
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a Wayland-capable Chrome"]
+fn chrome() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let _server = fullscreen(root);
+    let page = root.join("test.html");
+    fs::write(
+        &page,
+        r#"<!doctype html><title>Ready</title>
+<style>html{background:rgb(17,115,83)}</style>
+<script>
+onclick = () => {
+  document.title='Clicked';
+  document.documentElement.style.background='rgb(195,58,33)';
+};
+onkeydown = e => {document.title=e.code};
+</script>"#,
+    )?;
+    let mut chrome = App::spawn(
+        rrwl(root)
+            .args(["run", "--"])
+            .arg(env::var_os("CHROME").unwrap_or_else(|| "google-chrome-stable".into()))
+            .args([
+                "--ozone-platform=wayland",
+                "--disable-gpu",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--disable-background-networking",
+                "--disable-sync",
+                "--disable-extensions",
+                "--password-store=basic",
+            ])
+            .arg(format!("--user-data-dir={}/chrome", root.display()))
+            .arg(format!("--app=file://{}", page.display())),
+    )?;
+    let matches = |title, color: [u8; 4]| -> Result<bool> {
+        if !mapped(root, title)? {
+            return Ok(false);
+        }
+        let pixels = read(root, "/windows/1/frame.rgba")?;
+        let offset = (360 * 1280 + 640) * 4;
+        Ok(pixels.len() == 1280 * 720 * 4 && pixels[offset..offset + 4] == color)
+    };
+    let input = |data: &str| {
+        call(
+            root,
+            Request::Write {
+                path: "/windows/1/input".into(),
+                data: data.into(),
+            },
+        )
+    };
+    chrome.until("first frame", || matches("Ready", [17, 115, 83, 255]))?;
+    for cmd in ["motion 640 360", "button 272 down", "button 272 up"] {
+        input(cmd)?;
+    }
+    let red = [195, 58, 33, 255];
+    chrome.until("click and repaint", || matches("Clicked", red))?;
+    input("key 30 down")?;
+    input("key 30 up")?;
+    chrome.until("keyboard input", || matches("KeyA", red))
+}

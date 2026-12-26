@@ -237,8 +237,9 @@ It generates a silent 720p60 test pattern, plays it in a private Wayland
 instance using `wp_viewporter`, checks for changing pixels and measures both
 output and window delivery. No desktop display or FUSE mount is required.
 
-Run `scripts/check-web.py` from the repository root to test Chrome as a
-software-rendered Wayland client. Set `CHROME` to a compatible executable
+Run `cargo test --release --test headless apps::chrome -- --ignored`
+to test Chrome as a software-rendered Wayland client.
+Set `CHROME` to a compatible executable
 if `google-chrome-stable` is unavailable. It uses a temporary profile and
 a local HTML page, checking a 720p frame, a click, the changed pixel color
 and a keyboard event. No game, account or existing browser session is used.

@@ -1,5 +1,8 @@
 mod support;
 
+#[path = "headless/apps.rs"]
+mod apps;
+
 #[path = "headless/launch.rs"]
 mod launch;
 
