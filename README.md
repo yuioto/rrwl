@@ -27,6 +27,18 @@ export WAYLAND_DISPLAY=wayland-rrwl
 
 Each output dimension must be between 1 and 4096 pixels. The default is 1280 by 720. Once the mapped window count reaches the output width, additional windows trying to map receive a close request so every tile remains at least one pixel wide. Applications still need their own fonts, runtime dependencies, and software rendering support. Compatibility with every desktop toolkit is not guaranteed.
 
+### Named instances
+
+Set `RRWL_INSTANCE=one` for both the server and its CLI. Clients use
+`WAYLAND_DISPLAY=wayland-rrwl-one`. The control and 9P sockets live in
+`$XDG_RUNTIME_DIR/rrwl-one/` unless explicitly overridden. Names accept 1–32
+ASCII letters, digits, hyphens or underscores. Each process has its own seat,
+output and window IDs. Processes under the same UID still share trust.
+
+For single-window automation use `RRWL_LAYOUT=fullscreen rrwl serve 1280 720`.
+The first mapped toplevel receives the full output. Further toplevels are
+asked to close until it unmaps. Use the default `tiling` for multi-window apps.
+
 ## Filesystem abstraction
 
 `src/vfs.rs` defines the transport-independent `FileSystem` trait with `list`, `read`, and `write` operations. The paths below form a virtual namespace, **not actual directories on the host filesystem**. Access them with `rrwl ls/read/write`. The same namespace is also available through the 9P2000 service described below. A built-in POSIX/FUSE mount helper and file watching are not implemented.
@@ -37,15 +49,47 @@ Each output dimension must be between 1 and 4096 pixels. The default is 1280 by 
 | `/ctl` | write | `quit` for graceful shutdown |
 | `/output` | list | Virtual output directory |
 | `/output/info` | read | JSON: dimensions, refresh rate, Wayland socket name |
+| `/output/frame.rgba` | read | RGBA8, top to bottom, stride = width × 4 |
 | `/output/frame.ppm` | read | Binary P6 PPM of the composed output |
 | `/windows` | list | Current toplevel IDs; increasing and never reused within a run |
 | `/windows/ID` | list | Window directory |
 | `/windows/ID/info` | read | JSON: ID, title, app_id, mapped state, tile geometry, focus |
 | `/windows/ID/ctl` | write | `focus` or `close` (request client shutdown) |
 | `/windows/ID/input` | write | One keyboard or pointer event |
+| `/windows/ID/frame.rgba` | read | RGBA8 of the mapped tile |
 | `/windows/ID/frame.ppm` | read | Composed image of the window's tile |
 
 Paths must be absolute and canonical. Dot components, repeated slashes, and trailing slashes are rejected. Unknown paths, unsupported operations, and invalid input return errors. Reads return complete snapshots; each write handles one command, not a script. Generic window text extraction and text insertion are not available.
+
+## Live subscriptions
+
+Use a separate control connection for each consumer. For a 1280×720 output:
+
+```sh
+rrwl watch
+rrwl stream /output/frame.rgba 30 | ffplay -f rawvideo -pixel_format rgba -video_size 1280x720 -framerate 30 -
+python3 scripts/bench.py --path /windows/1/frame.rgba --fps 60 --frames 120
+```
+
+The CLI strips frame headers and stops if dimensions change. Native clients
+send a single JSON line and keep the connection open for repeated responses
+using the status/length framing below. Close the socket to unsubscribe.
+
+* `{"op":"watch"}` sends an initial JSON snapshot and subsequent changes.
+  Each object contains a monotonic `revision` within the server lifetime and
+  a `windows` array of window info objects. Intermediate changes may coalesce.
+  The CLI prints one object per line. Idle watchers have no periodic timer.
+* `{"op":"stream","path":"/output/frame.rgba","fps":30}` accepts either
+  RGBA path and 1–60 fps. Each successful payload begins with 24 bytes in
+  network order: width (u32), height (u32), zero-based sequence (u64), and
+  microseconds since subscription (u64, monotonic). Exactly width × height × 4
+  pixel bytes follow. Timing measures compositor samples. Static content
+  yields repeated pixels. An unmapped or removed target ends the stream with
+  an error response.
+* Up to four subscriptions share the 16 connection slots. Each peer holds at
+  most one pending response. Late consumers skip sample times. Rendering and
+  pixel readback still run on the compositor thread. Use the benchmark to
+  measure local delivery, including socket reads and excluding encoding.
 
 ## Input
 
@@ -75,7 +119,7 @@ Each Unix socket connection handles one newline-terminated JSON request:
 {"op":"write","path":"/windows/1/input","data":"key 30 down"}
 ```
 
-Responses contain a one-byte status (0 for success, 1 for error), a four-byte big-endian payload length, and the raw payload. Error payloads are UTF-8. Requests are limited to 64 KiB, with at most 16 concurrent connections and a five-second total connection timeout. Idle connections do not block the compositor. Access relies on Unix user permissions; there is no additional authentication.
+Responses contain a one-byte status (0 for success, 1 for error), a four-byte big-endian payload length, and the raw payload. Error payloads are UTF-8. Requests are limited to 64 KiB, with at most 16 concurrent connections and a five-second timeout for one-shot requests or each pending subscription response. Idle connections do not block the compositor. Access relies on Unix user permissions; there is no additional authentication.
 
 Remote operations can use SSH authentication and encryption. Set the correct `XDG_RUNTIME_DIR` on the remote host:
 
@@ -94,7 +138,7 @@ The compositor also serves the same namespace over a local Unix socket using a m
 
 The implementation supports `Tversion`, `Tattach`, `Twalk`, `Topen`, `Tread`, `Twrite`, `Tstat`, `Tclunk`, and `Tflush`. Authentication fids, alternate trees, create/remove operations, general metadata changes, and 9P2000.L extensions are unsupported. Pipelined requests are processed in wire order; flush acknowledges that preceding requests have already completed. Directory reads return encoded 9P stat entries. Regular files are snapshotted at `Topen`, so multiple reads see one consistent frame. Snapshots are bounded to 64 MiB total per session, with at most 128 fids, eight sessions, and a negotiated message size of 256–65536 bytes. Idle sessions remain open; stalled partial requests and responses time out after five seconds without progress. Each loop pass processes at most one request per session, giving other connections and Wayland dispatch a turn. Buffered requests wake the next pass immediately; pending responses enable write readiness only until they are sent.
 
-A fid is invalidated when its window disappears. Only canonical paths in the existing virtual namespace are available. `/ctl` and window control/input files are write-only; `/output/info`, window info, and PPM files are read-only. Command writes must be UTF-8 and start at offset zero. `OREAD`, `OWRITE`, and `OWRITE|OTRUNC` are supported; truncating command files is a no-op. Open a new fid to issue another command when a client advances its write offset. A limited `Twstat` also accepts zero-length truncation of command files, as required by shell redirection through mount adapters; all other metadata changes are rejected. A native kernel 9P mount has not been validated.
+A fid is invalidated when its window disappears. Only canonical paths in the existing virtual namespace are available. `/ctl` and window control/input files are write-only; `/output/info`, window info, and PPM or RGBA files are read-only. Command writes must be UTF-8 and start at offset zero. `OREAD`, `OWRITE`, and `OWRITE|OTRUNC` are supported; truncating command files is a no-op. Open a new fid to issue another command when a client advances its write offset. A limited `Twstat` also accepts zero-length truncation of command files, as required by shell redirection through mount adapters; all other metadata changes are rejected. A native kernel 9P mount has not been validated.
 
 #### Mount with plan9port
 
@@ -170,15 +214,3 @@ This test needs the mount prerequisites above and is ignored by default.
 Licensed under either the [MIT License](LICENSE-MIT) or the [Apache License, Version 2.0](LICENSE-APACHE), at your option.
 
 The original MIT copyright and permission notice for protocol handler scaffolding adapted from Smithay is retained at the top of `src/compositor/protocol.rs`. Preserve that notice when distributing the code under either project license. The project license choice does not imply an Apache-2.0 patent grant from the original Smithay authors. Dependencies remain subject to their own licenses.
-
-### Named instances
-
-Set `RRWL_INSTANCE=one` for both the server and its CLI. Clients use
-`WAYLAND_DISPLAY=wayland-rrwl-one`. The control and 9P sockets live in
-`$XDG_RUNTIME_DIR/rrwl-one/` unless explicitly overridden. Names accept 1–32
-ASCII letters, digits, hyphens or underscores. Each process has its own seat,
-output and window IDs. Processes under the same UID still share trust.
-
-For single-window automation use `RRWL_LAYOUT=fullscreen rrwl serve 1280 720`.
-The first mapped toplevel receives the full output. Further toplevels are
-asked to close until it unmaps. Use the default `tiling` for multi-window apps.
