@@ -3,6 +3,7 @@ use crate::support::{Server, serve};
 use anyhow::{Context, Result, ensure};
 use rrwl::{transport, vfs::Request};
 use std::{
+    collections::HashSet,
     env, fs,
     os::unix::process::CommandExt,
     path::Path,
@@ -164,4 +165,88 @@ onkeydown = e => {document.title=e.code};
     input("key 30 down")?;
     input("key 30 up")?;
     chrome.until("keyboard input", || matches("KeyA", red))
+}
+
+#[test]
+#[ignore = "requires RRWL_RENDER_NODE and vkcube"]
+fn vulkan_native() -> Result<()> {
+    vulkan(false)
+}
+
+#[test]
+#[ignore = "requires RRWL_RENDER_NODE, vkcube and Xwayland"]
+fn vulkan_xwayland() -> Result<()> {
+    vulkan(true)
+}
+
+fn vulkan(xwayland: bool) -> Result<()> {
+    ensure!(
+        env::var_os("RRWL_RENDER_NODE").is_some_and(|node| !node.is_empty()),
+        "set RRWL_RENDER_NODE to the client GPU's DRM render node"
+    );
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let _server = fullscreen(root);
+    let mut cmd = rrwl(root);
+    cmd.arg("run");
+    if xwayland {
+        // Model a short-lived launcher followed by a game on the same display.
+        cmd.args([
+            "--xwayland",
+            "--",
+            "sh",
+            "-ec",
+            r#"ulimit -c 0
+vkcube --wsi xcb --c 3 --suppress_popups
+exec vkcube --wsi xcb --c 120 --suppress_popups"#,
+        ]);
+    } else {
+        cmd.args([
+            "--",
+            "vkcube",
+            "--wsi",
+            "wayland",
+            "--c",
+            "120",
+            "--suppress_popups",
+        ]);
+    }
+    let mut cube = App::spawn(&mut cmd)?;
+    let start = Instant::now();
+    let mut samples = HashSet::new();
+    loop {
+        if let Some(status) = cube.0.try_wait()? {
+            ensure!(status.success(), "vkcube exited with {status}");
+            break;
+        }
+        ensure!(
+            start.elapsed() < Duration::from_secs(14),
+            "vkcube timed out"
+        );
+        let pixels = read(root, "/output/frame.rgba")?;
+        ensure!(pixels.len() == 1280 * 720 * 4, "unexpected frame size");
+        let red: Vec<_> = pixels.iter().step_by(79 * 4).copied().collect();
+        if red.iter().collect::<HashSet<_>>().len() > 3 {
+            samples.insert(red);
+        }
+        thread::sleep(Duration::from_millis(80));
+    }
+    if xwayland {
+        // IDs are never reused. Check the whole lifetime, including client handoff.
+        let info: serde_json::Value = serde_json::from_slice(&read(root, "/output/info")?)?;
+        ensure!(
+            info["next_window_id"] == 2,
+            "Xwayland window changed between clients"
+        );
+    }
+    ensure!(
+        samples.len() >= 5,
+        "only {} distinct samples",
+        samples.len()
+    );
+    println!(
+        "Vulkan readback passed with {} distinct samples",
+        samples.len()
+    );
+    Ok(())
 }

@@ -224,11 +224,17 @@ printf 'motion 20 30\n' | 9p -a unix!/tmp/rrwl-fs.sock write windows/1/input
 
 ## Validation
 
-With a supported device and `vkcube` from Vulkan-Tools, run both tests below. Each starts a private server, waits for the Vulkan client to finish, and checks that the output contains several distinct nonuniform frames. The second requires Xwayland and checks that successive X clients keep the same rrwl window ID.
+The optional application tests start a private 1280×720 server. Cargo builds
+rrwl for each run. Set `RRWL_BIN` to test a separate executable instead.
+
+With a supported device and `vkcube` from Vulkan-Tools, run both tests below.
+Each waits for the Vulkan client to finish and checks that the output
+contains several distinct nonuniform frames. The second needs Xwayland and
+checks that successive X clients keep the same rrwl window ID.
 
 ```sh
-RRWL_RENDER_NODE=/dev/dri/renderD128 scripts/check-vulkan.py
-RRWL_RENDER_NODE=/dev/dri/renderD128 scripts/check-vulkan.py --xwayland
+RRWL_RENDER_NODE=/dev/dri/renderD128 cargo test --release --test headless apps::vulkan_native -- --ignored --nocapture
+RRWL_RENDER_NODE=/dev/dri/renderD128 cargo test --release --test headless apps::vulkan_xwayland -- --ignored --nocapture
 ```
 
 After `cargo build --release`, run `scripts/check-video.sh` for an optional
