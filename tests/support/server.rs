@@ -28,9 +28,23 @@ pub(crate) fn start_server(runtime: &std::path::Path) -> Server {
     with_layout(runtime, "tiling")
 }
 pub(crate) fn with_layout(runtime: &std::path::Path, layout: &str) -> Server {
+    serve(
+        Command::new(env!("CARGO_BIN_EXE_rrwl")),
+        runtime,
+        layout,
+        ["128", "48"],
+    )
+}
+
+pub(crate) fn serve(
+    mut cmd: Command,
+    runtime: &std::path::Path,
+    layout: &str,
+    dimensions: [&str; 2],
+) -> Server {
     let mut server = Server(
-        Command::new(env!("CARGO_BIN_EXE_rrwl"))
-            .args(["serve", "128", "48"])
+        cmd.arg("serve")
+            .args(dimensions)
             .env("XDG_RUNTIME_DIR", runtime)
             .env("RRWL_LAYOUT", layout)
             .env_remove("RRWL_INSTANCE")
