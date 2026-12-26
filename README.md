@@ -224,31 +224,28 @@ printf 'motion 20 30\n' | 9p -a unix!/tmp/rrwl-fs.sock write windows/1/input
 
 ## Validation
 
-The optional application tests start a private 1280×720 server. Cargo builds
-rrwl for each run. Set `RRWL_BIN` to test a separate executable instead.
-
-With a supported device and `vkcube` from Vulkan-Tools, run both tests below.
-Each waits for the Vulkan client to finish and checks that the output
-contains several distinct nonuniform frames. The second needs Xwayland and
-checks that successive X clients keep the same rrwl window ID.
+The optional application tests each start a private 1280×720 server.
+Cargo builds rrwl automatically. Set `RRWL_BIN` to test a separate
+executable. Run individual checks from the repository root.
 
 ```sh
+cargo test --release --test headless apps::video -- --ignored --nocapture
+cargo test --release --test headless apps::chrome -- --ignored
 RRWL_RENDER_NODE=/dev/dri/renderD128 cargo test --release --test headless apps::vulkan_native -- --ignored --nocapture
 RRWL_RENDER_NODE=/dev/dri/renderD128 cargo test --release --test headless apps::vulkan_xwayland -- --ignored --nocapture
 ```
 
-After `cargo build --release`, run `scripts/check-video.sh` for an optional
-end-to-end test with FFmpeg, mpv (`wlshm`), GNU timeout and awk.
-It generates a silent 720p60 test pattern, plays it in a private Wayland
-instance using `wp_viewporter`, checks for changing pixels and measures both
-output and window delivery. No desktop display or FUSE mount is required.
+- Video uses FFmpeg to generate a silent 720p60 test pattern and mpv
+  (`wlshm`) to play it through `wp_viewporter`. It checks 30 frames of the
+  raw stream and measures both output and window delivery with `rrwl bench`.
+- Chrome loads a local page with a temporary profile and verifies the
+  initial frame, a click, a repaint and a keypress. Set `CHROME` to a
+  compatible executable if `google-chrome-stable` is unavailable.
+- Vulkan needs a supported device and `vkcube` from Vulkan-Tools. Both
+  checks require changing, nonuniform frames. The Xwayland check runs two
+  successive X clients and verifies that they share a single rrwl window ID.
 
-Run `cargo test --release --test headless apps::chrome -- --ignored`
-to test Chrome as a software-rendered Wayland client.
-Set `CHROME` to a compatible executable
-if `google-chrome-stable` is unavailable. It uses a temporary profile and
-a local HTML page, checking a 720p frame, a click, the changed pixel color
-and a keyboard event. No game, account or existing browser session is used.
+For routine checks without external applications, run the following commands.
 
 ```sh
 cargo build --locked

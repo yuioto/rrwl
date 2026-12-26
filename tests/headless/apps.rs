@@ -1,5 +1,5 @@
 //! Opt-in checks with real applications on a private 720p display.
-use crate::support::{Server, serve};
+use crate::support::{Server, serve, wait_exit};
 use anyhow::{Context, Result, ensure};
 use rrwl::{transport, vfs::Request};
 use std::{
@@ -7,7 +7,7 @@ use std::{
     env, fs,
     os::unix::process::CommandExt,
     path::Path,
-    process::{Child, Command},
+    process::{Child, Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -67,10 +67,9 @@ impl App {
     fn until(&mut self, event: &str, check: impl Fn() -> Result<bool>) -> Result<()> {
         let start = Instant::now();
         loop {
-            ensure!(
-                self.0.try_wait()?.is_none(),
-                "application exited before {event}"
-            );
+            if let Some(status) = self.0.try_wait()? {
+                anyhow::bail!("application exited before {event} with {status}");
+            }
             if check()? {
                 return Ok(());
             }
@@ -80,6 +79,18 @@ impl App {
             );
             thread::sleep(Duration::from_millis(50));
         }
+    }
+
+    fn finish(&mut self, name: &str) -> Result<()> {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(20) {
+            if let Some(status) = self.0.try_wait()? {
+                ensure!(status.success(), "{name} exited with {status}");
+                return Ok(());
+            }
+            thread::sleep(Duration::from_millis(30));
+        }
+        anyhow::bail!("{name} timed out")
     }
 }
 
@@ -248,5 +259,110 @@ exec vkcube --wsi xcb --c 120 --suppress_popups"#,
         "Vulkan readback passed with {} distinct samples",
         samples.len()
     );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires FFmpeg and mpv with the wlshm video output"]
+fn video() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let mut server = fullscreen(root);
+    let ffmpeg = || {
+        let mut cmd = Command::new("ffmpeg");
+        cmd.current_dir(root)
+            .args(["-nostdin", "-loglevel", "error"]);
+        cmd
+    };
+    App::spawn(ffmpeg().args([
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=size=1280x720:rate=60",
+        "-t",
+        "4",
+        "-c:v",
+        "mpeg4",
+        "-q:v",
+        "4",
+        "test.mkv",
+    ]))?
+    .finish("test pattern")?;
+    let mut player = App::spawn(
+        rrwl(root)
+            .args([
+                "run",
+                "--",
+                "mpv",
+                "--no-config",
+                "--no-audio",
+                "--vo=wlshm",
+                "--geometry=1280x720",
+                "--loop-file=inf",
+                "--msg-level=all=warn",
+            ])
+            .arg(root.join("test.mkv")),
+    )?;
+    player.until("mpv window", || mapped(root, "test.mkv"))?;
+
+    // Check the raw stdout stream, including a clean exit when its reader closes.
+    let mut stream = App::spawn(
+        rrwl(root)
+            .args(["stream", "/output/frame.rgba", "30"])
+            .stdout(Stdio::piped()),
+    )?;
+    App::spawn(ffmpeg().stdin(stream.0.stdout.take().unwrap()).args([
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "rgba",
+        "-video_size",
+        "1280x720",
+        "-i",
+        "pipe:0",
+        "-frames:v",
+        "30",
+        "-f",
+        "framemd5",
+        "checksums",
+    ]))?
+    .finish("video checksum")?;
+    stream.finish("rrwl stream")?;
+    let file = fs::read_to_string(root.join("checksums"))?;
+    let frames: Vec<_> = file
+        .lines()
+        .filter(|line| line.starts_with("0,"))
+        .filter_map(|line| line.split(',').nth(5))
+        .collect();
+    let distinct = frames.iter().collect::<HashSet<_>>().len();
+    println!("{distinct} distinct frames out of {}", frames.len());
+    ensure!(
+        frames.len() == 30 && distinct > 1,
+        "incomplete or static video"
+    );
+
+    for (fps, path) in [
+        ("30", "/output/frame.rgba"),
+        ("60", "/windows/1/frame.rgba"),
+    ] {
+        App::spawn(rrwl(root).args(["bench", "--fps", fps, "--path", path]))?
+            .finish("rrwl bench")?;
+    }
+    call(
+        root,
+        Request::Write {
+            path: "/windows/1/ctl".into(),
+            data: "close".into(),
+        },
+    )?;
+    player.finish("mpv")?;
+    call(
+        root,
+        Request::Write {
+            path: "/ctl".into(),
+            data: "quit".into(),
+        },
+    )?;
+    wait_exit(&mut server);
     Ok(())
 }
