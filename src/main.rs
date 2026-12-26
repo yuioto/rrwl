@@ -12,15 +12,16 @@ fn main() -> Result<()> {
     let command = args.next().unwrap_or_else(|| "help".into());
     if command == "help" || command == "--help" {
         println!(
-            "rrwl serve [WIDTH HEIGHT]\nrrwl ls PATH\nrrwl read PATH\nrrwl write PATH [DATA] (otherwise stdin)\n\nRRWL_SOCKET overrides $XDG_RUNTIME_DIR/rrwl/control.sock.\nRRWL_9P_SOCKET overrides $XDG_RUNTIME_DIR/rrwl/fs.sock.\nserve creates $XDG_RUNTIME_DIR/rrwl (0700) and wayland-rrwl."
+            "rrwl serve [WIDTH HEIGHT]\nrrwl ls PATH\nrrwl read PATH\nrrwl write PATH [DATA] (otherwise stdin)\n\nRRWL_SOCKET overrides $XDG_RUNTIME_DIR/rrwl/control.sock.\nRRWL_9P_SOCKET overrides $XDG_RUNTIME_DIR/rrwl/fs.sock.\nRRWL_INSTANCE=NAME selects rrwl-NAME and wayland-rrwl-NAME.\nBy default serve creates $XDG_RUNTIME_DIR/rrwl (0700) and wayland-rrwl."
         );
         return Ok(());
     }
     let runtime =
         PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").context("XDG_RUNTIME_DIR must be set")?);
+    let instance = compositor::instance_name()?;
     let socket = std::env::var_os("RRWL_SOCKET")
         .map(PathBuf::from)
-        .unwrap_or_else(|| runtime.join("rrwl/control.sock"));
+        .unwrap_or_else(|| runtime.join(instance).join("control.sock"));
     if command == "serve" {
         let width = args.next().map(|s| s.parse()).transpose()?.unwrap_or(1280);
         let height = args.next().map(|s| s.parse()).transpose()?.unwrap_or(720);

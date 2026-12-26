@@ -20,12 +20,31 @@ use std::{
     time::Instant,
 };
 
+pub fn instance_name() -> Result<String> {
+    let Some(id) = std::env::var_os("RRWL_INSTANCE") else {
+        return Ok("rrwl".into());
+    };
+    let id = id
+        .into_string()
+        .map_err(|_| anyhow::anyhow!("invalid instance name"))?;
+    ensure!(
+        (1..=32).contains(&id.len())
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')),
+        "RRWL_INSTANCE must contain 1-32 ASCII letters, digits, - or _"
+    );
+    Ok(format!("rrwl-{id}"))
+}
+
 pub fn run(runtime: &Path, socket: &Path, width: i32, height: i32) -> Result<()> {
     ensure!(
         (1..=4096).contains(&width) && (1..=4096).contains(&height),
         "output dimensions must be between 1 and 4096"
     );
-    let private = runtime.join("rrwl");
+    let name = instance_name()?;
+    let display_name = format!("wayland-{name}");
+    let private = runtime.join(name);
     match std::fs::DirBuilder::new().mode(0o700).create(&private) {
         Ok(()) => (),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
@@ -48,7 +67,7 @@ pub fn run(runtime: &Path, socket: &Path, width: i32, height: i32) -> Result<()>
     let mut ninep = crate::ninep::Server::bind(&ninep_path, handle.clone())?;
     let mut display = Display::<App>::new()?;
     let mut dh = display.handle();
-    let listener = ListeningSocket::bind("wayland-rrwl")?;
+    let listener = ListeningSocket::bind(&display_name)?;
     let output = Output::new(
         "headless-0".into(),
         PhysicalProperties {
@@ -75,6 +94,7 @@ pub fn run(runtime: &Path, socket: &Path, width: i32, height: i32) -> Result<()>
     seat.add_keyboard(Default::default(), 200, 25)?;
     seat.add_pointer();
     let mut app = App {
+        display_name,
         compositor_state: CompositorState::new::<App>(&dh),
         xdg_shell_state: XdgShellState::new::<App>(&dh),
         shm_state: ShmState::new::<App>(&dh, vec![]),
@@ -93,7 +113,8 @@ pub fn run(runtime: &Path, socket: &Path, width: i32, height: i32) -> Result<()>
         renderer: PixmanRenderer::new()?,
     };
     eprintln!(
-        "WAYLAND_DISPLAY=wayland-rrwl; RRWL_SOCKET={}",
+        "WAYLAND_DISPLAY={}; RRWL_SOCKET={}",
+        app.display_name,
         socket.display()
     );
     let _listener_watch = crate::readiness::Watch::new(&listener, &handle)?;

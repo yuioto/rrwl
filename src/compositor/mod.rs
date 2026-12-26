@@ -20,7 +20,7 @@ mod render;
 mod runtime;
 mod scheduling;
 
-pub use runtime::run;
+pub use runtime::{instance_name, run};
 
 struct Window {
     id: u64,
@@ -55,6 +55,7 @@ impl Window {
 }
 
 struct App {
+    display_name: String,
     compositor_state: CompositorState,
     xdg_shell_state: XdgShellState,
     shm_state: ShmState,

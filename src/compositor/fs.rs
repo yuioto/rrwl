@@ -77,7 +77,7 @@ impl FileSystem for App {
     fn read(&mut self, path: &str) -> Result<Vec<u8>> {
         match components(path)?.as_slice() {
             ["output", "info"] => Ok(serde_json::to_vec(
-                &serde_json::json!({"width": self.size.0, "height": self.size.1, "refresh_mhz": 60000, "wayland_display": "wayland-rrwl"}),
+                &serde_json::json!({"width": self.size.0, "height": self.size.1, "refresh_mhz": 60000, "wayland_display": self.display_name}),
             )?),
             ["output", "frame.ppm"] => self.screenshot(None),
             ["windows", id, file] => {
