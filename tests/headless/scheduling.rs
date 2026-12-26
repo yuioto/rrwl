@@ -68,3 +68,57 @@ fn partial_requests_expire_without_periodic_frame_wakeups() {
     // An idle persistent session has no timeout until a request is partially received.
     assert!(!idle.read(fid, 0, 4096).unwrap().is_empty());
 }
+
+#[test]
+fn timed_frames_are_bounded_and_share_the_control_socket() {
+    use std::io::{Read, Write};
+    let dir = tempfile::tempdir().unwrap();
+    let _server = crate::support::start_server(dir.path());
+    let subscribe = |fps: u32| {
+        let mut s =
+            std::os::unix::net::UnixStream::connect(dir.path().join("rrwl/control.sock")).unwrap();
+        s.set_read_timeout(Some(std::time::Duration::from_secs(2)))
+            .unwrap();
+        writeln!(
+            s,
+            "{}",
+            serde_json::json!({"op":"stream","path":"/output/frame.rgba","fps":fps})
+        )
+        .unwrap();
+        s
+    };
+    for invalid in [0, 61] {
+        let mut status = [0];
+        subscribe(invalid).read_exact(&mut status).unwrap();
+        assert_eq!(status, [1]);
+    }
+    let mut stream = subscribe(30);
+    let mut previous = 0;
+    for seq in 0u64..4 {
+        let mut header = [0; 5];
+        stream.read_exact(&mut header).unwrap();
+        assert_eq!(header[0], 0);
+        let len = u32::from_be_bytes(header[1..].try_into().unwrap()) as usize;
+        assert_eq!(len, 128 * 48 * 4 + 24);
+        let mut data = vec![0; len];
+        stream.read_exact(&mut data).unwrap();
+        let meta = &data[len - 24..];
+        assert_eq!(meta[..4], 128u32.to_be_bytes());
+        assert_eq!(meta[4..8], 48u32.to_be_bytes());
+        assert_eq!(meta[8..16], seq.to_be_bytes());
+        let time = u64::from_be_bytes(meta[16..].try_into().unwrap());
+        if seq > 0 {
+            assert!(time - previous >= 33000);
+        }
+        previous = time;
+    }
+    let _blocked: Vec<_> = (0..3).map(|_| subscribe(60)).collect();
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let mut status = [0];
+    subscribe(1).read_exact(&mut status).unwrap();
+    assert_eq!(status, [1]);
+    assert_eq!(
+        crate::support::request(dir.path(), serde_json::json!({"op":"list","path":"/"})).0,
+        0
+    );
+}
