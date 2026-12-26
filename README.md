@@ -39,12 +39,14 @@ RRWL_INSTANCE=play RRWL_LAYOUT=fullscreen RRWL_RENDER_NODE=/dev/dri/renderD128 \
 # Second terminal, with the same XDG_RUNTIME_DIR
 export RRWL_INSTANCE=play
 ./target/release/rrwl read /output/info
-scripts/with-xwayland.py vkcube --wsi xcb
+./target/release/rrwl run --xwayland -- vkcube --wsi xcb
 # Alternatively, run one native client
-WAYLAND_DISPLAY=wayland-rrwl-play vkcube --wsi wayland
+./target/release/rrwl run -- vkcube --wsi wayland
 ```
 
-Replace the example command with a local foreground application. The Python 3 helper queries the server for size, Wayland socket and renderer. It starts a rootful Xwayland with a private cookie and TCP listening disabled. Pixman sessions use Xwayland's shared-memory mode. Set `RRWL_BIN` to use an installed rrwl executable. The X server exits when the command exits. Programs that hand off to an existing desktop process may stay on their original display.
+Replace the example command with a local foreground application. The native `run` command reads the selected output's size, Wayland socket and renderer. It sets the display environment on the child only. The optional `--xwayland` flag starts a rootful Xwayland with a private cookie and TCP listening disabled. Pixman sessions use shared memory. The X server exits when the foreground command exits. Programs that hand off to an existing desktop process may stay on their original display.
+
+Rust launchers can keep a display alive across several processes. Use `rrwl::launch::ClientDisplay::connect(socket, Mode::Xwayland)` and call `display.configure(&mut command)` before each spawn. Keep the display handle until the last client exits, and poll `display.check()` for unexpected X server exits. The library leaves signal handling to its caller. A native Wayland client can use `Mode::Wayland` without installing Xwayland.
 
 One Xwayland display appears as one rrwl window. Frame capture includes every visible X client on that display. Use a separate instance for each trusted workload. The helper does not start an X window manager. For automated input, verify the active window and image before sending events.
 
