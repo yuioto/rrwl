@@ -105,6 +105,19 @@ fn startup_preserves_existing_files_and_legacy_listeners() {
     attempt();
     assert!(UnixStream::connect(&socket).is_ok());
     drop(listener);
+    // A concurrent fork can keep the listener open until exec. Only a
+    // refused connection makes this a stale socket that rrwl may replace.
+    let deadline = Instant::now() + Duration::from_secs(1);
+    loop {
+        match UnixStream::connect(&socket) {
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => break,
+            Err(e) => panic!("legacy socket probe failed: {e}"),
+            Ok(_) => {
+                assert!(Instant::now() < deadline, "legacy listener still active");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
     let mut server = start_server(runtime.path());
     assert_eq!(
         request(

@@ -206,12 +206,20 @@ fn real_clients_render_tile_and_receive_filesystem_input() {
     assert_ne!(state.depressed_modifiers, 0);
     let before = state.button_releases;
     drop(guard);
-    // A control request is a barrier for the earlier guard disconnect.
-    assert_eq!(
-        req(serde_json::json!({"op":"read","path":"/windows/1/info"})).0,
-        0
-    );
-    queue.roundtrip(&mut state).unwrap();
+    // A different socket cannot acknowledge this disconnect. Wait for the
+    // actual release on the Wayland client, without another control request.
+    let deadline = std::time::Instant::now() + Duration::from_secs(1);
+    loop {
+        queue.roundtrip(&mut state).unwrap();
+        if state.button_releases != before {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "input guard did not release"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
     assert_eq!(state.button_releases, before + 1);
     assert_eq!(state.depressed_modifiers, 0);
     assert_eq!(write_input(1, "motion 10 10"), 0);
