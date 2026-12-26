@@ -75,6 +75,7 @@ pub fn run(runtime: &Path, socket: &Path, width: i32, height: i32) -> Result<()>
     let mut ninep = crate::ninep::Server::bind(&ninep_path, handle.clone())?;
     let mut display = Display::<App>::new()?;
     let mut dh = display.handle();
+    let _viewporter = smithay::wayland::viewporter::ViewporterState::new::<App>(&dh);
     let listener = ListeningSocket::bind(&display_name)?;
     let output = Output::new(
         "headless-0".into(),

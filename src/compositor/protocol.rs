@@ -127,6 +127,7 @@ impl ClientData for ClientState {
 // Macros used to delegate protocol handling to types in the app state.
 delegate_xdg_shell!(App);
 delegate_compositor!(App);
+smithay::delegate_viewporter!(App);
 delegate_shm!(App);
 delegate_seat!(App);
 delegate_data_device!(App);
