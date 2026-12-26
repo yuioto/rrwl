@@ -62,6 +62,12 @@ pub fn components(path: &str) -> Result<Vec<&str>> {
             .all(|p| !p.is_empty() && *p != "." && *p != ".."),
         "non-canonical path"
     );
+    if let ["windows", id, ..] = parts.as_slice() {
+        ensure!(
+            id.parse::<u64>()?.to_string() == *id,
+            "non-canonical window ID"
+        );
+    }
     Ok(parts)
 }
 
@@ -112,7 +118,15 @@ mod tests {
     use super::*;
     #[test]
     fn rejects_ambiguous_paths() {
-        for path in ["windows", "/../ctl", "/windows//1", "/windows/1/", "/./ctl"] {
+        for path in [
+            "windows",
+            "/../ctl",
+            "/windows//1",
+            "/windows/1/",
+            "/./ctl",
+            "/windows/+1",
+            "/windows/01/input",
+        ] {
             assert!(components(path).is_err());
         }
         assert_eq!(

@@ -8,7 +8,6 @@ impl FileSystem for App {
             ["output", "frame.rgba" | "frame.ppm"] => self.size,
             ["windows", id, "frame.rgba" | "frame.ppm"] => {
                 let number: u64 = id.parse()?;
-                ensure!(number.to_string() == *id, "non-canonical window ID");
                 let size = self.window(number)?.rect.size;
                 (size.w, size.h)
             }
@@ -30,7 +29,6 @@ impl FileSystem for App {
             ["windows"] => (5, true, false),
             ["windows", id] | ["windows", id, _] => {
                 let number: u64 = id.parse()?;
-                ensure!(number.to_string() == *id, "non-canonical window ID");
                 self.window(number)?;
                 let offset = match components(path)?.as_slice() {
                     [_, _] => 0,
