@@ -1,35 +1,13 @@
-use crate::support::{Ninep, Server, State, request};
-use std::process::Stdio;
-use std::{
-    os::unix::net::UnixStream,
-    process::Command,
-    time::{Duration, Instant},
-};
+use crate::support::{Ninep, State, request, start_server};
+use std::{os::unix::net::UnixStream, time::Duration};
 use wayland_client::Connection;
 use wayland_client::protocol::wl_keyboard;
 
 #[test]
 fn real_clients_render_tile_and_receive_filesystem_input() {
     let runtime = tempfile::tempdir().unwrap();
-    let mut server = Server(
-        Command::new(env!("CARGO_BIN_EXE_rrwl"))
-            .args(["serve", "128", "48"])
-            .env("XDG_RUNTIME_DIR", runtime.path())
-            .env_remove("RRWL_SOCKET")
-            .env_remove("RRWL_9P_SOCKET")
-            .stdout(Stdio::null())
-            .spawn()
-            .unwrap(),
-    );
-    let start = Instant::now();
-    let stream = loop {
-        if let Ok(stream) = UnixStream::connect(runtime.path().join("wayland-rrwl")) {
-            break stream;
-        }
-        assert!(server.0.try_wait().unwrap().is_none(), "server exited");
-        assert!(start.elapsed() < Duration::from_secs(5));
-        std::thread::sleep(Duration::from_millis(10));
-    };
+    let mut server = start_server(runtime.path());
+    let stream = UnixStream::connect(runtime.path().join("wayland-rrwl")).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(3)))
         .unwrap();

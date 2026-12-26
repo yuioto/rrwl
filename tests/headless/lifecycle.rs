@@ -15,6 +15,8 @@ fn signals_and_crashes_allow_restart_without_replacing_live_instance() {
         let second = Command::new(env!("CARGO_BIN_EXE_rrwl"))
             .args(["serve"])
             .env("XDG_RUNTIME_DIR", runtime.path())
+            .env_remove("RRWL_INSTANCE")
+            .env_remove("RRWL_LAYOUT")
             .env_remove("RRWL_SOCKET")
             .env_remove("RRWL_9P_SOCKET")
             .output()
@@ -61,6 +63,8 @@ fn startup_preserves_existing_files_and_legacy_listeners() {
         let status = Command::new(env!("CARGO_BIN_EXE_rrwl"))
             .args(["serve"])
             .env("XDG_RUNTIME_DIR", runtime.path())
+            .env_remove("RRWL_INSTANCE")
+            .env_remove("RRWL_LAYOUT")
             .env_remove("RRWL_SOCKET")
             .env_remove("RRWL_9P_SOCKET")
             .output()
@@ -212,23 +216,15 @@ fn named_instances_share_a_runtime_but_not_sockets() {
         let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_rrwl"));
         cmd.env("XDG_RUNTIME_DIR", dir.path())
             .env("RRWL_INSTANCE", name)
+            .env_remove("RRWL_LAYOUT")
             .env_remove("RRWL_SOCKET")
             .env_remove("RRWL_9P_SOCKET");
         cmd
     };
     for invalid in ["", "../bad", "a/b", &"a".repeat(33)] {
-        assert!(
-            !command(invalid)
-                .args(["ls", "/"])
-                .output()
-                .unwrap()
-                .status
-                .success()
-        );
-        assert!(
-            String::from_utf8_lossy(&command(invalid).args(["ls", "/"]).output().unwrap().stderr)
-                .contains("RRWL_INSTANCE")
-        );
+        let output = command(invalid).args(["ls", "/"]).output().unwrap();
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("RRWL_INSTANCE"));
     }
     let mut servers = Vec::new();
     for (name, width) in [("one", "64"), ("two", "96")] {
