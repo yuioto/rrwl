@@ -15,6 +15,7 @@ struct Peer {
     stream: UnixStream,
     input: Vec<u8>,
     output: Option<Vec<u8>>,
+    header: Vec<u8>,
     sent: usize,
     since: Instant,
     subscription: Option<Subscription>,
@@ -57,6 +58,7 @@ impl Server {
                         stream,
                         input: vec![],
                         output: None,
+                        header: Vec::with_capacity(29),
                         sent: 0,
                         since: Instant::now(),
                         subscription: None,
@@ -102,11 +104,13 @@ impl Peer {
                 Err(e) if e.kind() == ErrorKind::WouldBlock => {}
                 Err(_) => return false,
             }
+            self.header.clear();
+            self.header.resize(5, 0);
             let result = if let Some(sub) = &mut self.subscription {
                 if sub.deadline(fs).is_none_or(|next| Instant::now() < next) {
                     return true;
                 }
-                sub.sample(fs)
+                sub.sample(fs, &mut self.header)
             } else {
                 if self.input.len() > MAX_REQUEST {
                     return false;
@@ -124,7 +128,7 @@ impl Peer {
                             } else {
                                 Subscription::Windows(None)
                             };
-                            let data = sub.sample(fs)?;
+                            let data = sub.sample(fs, &mut self.header)?;
                             *subscriptions += 1;
                             self.subscription = Some(sub);
                             Ok(data)
@@ -135,28 +139,33 @@ impl Peer {
             let (status, payload) = match result {
                 Ok(data) => (0, data),
                 Err(e) => {
+                    self.header.truncate(5);
                     self.subscription = None;
                     (1, e.to_string().into_bytes())
                 }
             };
-            let mut output = Vec::with_capacity(5 + payload.len());
-            output.push(status);
-            output.extend_from_slice(&(payload.len() as u32).to_be_bytes());
-            output.extend(payload);
-            self.output = Some(output);
+            let len = (self.header.len() - 5 + payload.len()) as u32;
+            self.header[0] = status;
+            self.header[1..5].copy_from_slice(&len.to_be_bytes());
+            self.output = Some(payload);
             self.sent = 0;
             if self.subscription.is_some() {
                 self.since = Instant::now();
             }
         }
         let output = self.output.as_ref().unwrap();
-        match self.stream.write(&output[self.sent..]) {
+        let head = &self.header[self.sent.min(self.header.len())..];
+        let body = &output[self.sent.saturating_sub(self.header.len())..];
+        match self
+            .stream
+            .write_vectored(&[std::io::IoSlice::new(head), std::io::IoSlice::new(body)])
+        {
             Ok(0) => return false,
             Ok(n) => self.sent += n,
             Err(e) if e.kind() == ErrorKind::WouldBlock => return true,
             Err(_) => return false,
         }
-        if self.sent < output.len() {
+        if self.sent < self.header.len() + output.len() {
             return true;
         }
         self.output = None;
@@ -192,22 +201,28 @@ pub fn follow(socket: &Path, request: &Request, mut out: impl Write) -> Result<(
             data.push(b'\n');
         } else {
             ensure!(data.len() >= 24, "short frame");
-            let offset = data.len() - 24;
-            let w = u32::from_be_bytes(data[offset..offset + 4].try_into()?);
-            let h = u32::from_be_bytes(data[offset + 4..offset + 8].try_into()?);
+            let pixels = data.len() - 24;
+            let w = u32::from_be_bytes(data[..4].try_into()?);
+            let h = u32::from_be_bytes(data[4..8].try_into()?);
             ensure!(
                 (1..=4096).contains(&w)
                     && (1..=4096).contains(&h)
-                    && offset == (w * h * 4) as usize,
+                    && pixels == (w * h * 4) as usize,
                 "invalid frame size"
             );
             ensure!(
                 *size.get_or_insert((w, h)) == (w, h),
                 "frame dimensions changed"
             );
-            data.truncate(offset);
         }
-        if let Err(e) = out.write_all(&data).and_then(|_| out.flush()) {
+        if let Err(e) = out
+            .write_all(if matches!(request, Request::Watch) {
+                &data
+            } else {
+                &data[24..]
+            })
+            .and_then(|_| out.flush())
+        {
             if e.kind() == ErrorKind::BrokenPipe {
                 return Ok(());
             }

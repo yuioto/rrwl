@@ -102,7 +102,7 @@ fn timed_frames_are_bounded_and_share_the_control_socket() {
         assert_eq!(len, 128 * 48 * 4 + 24);
         let mut data = vec![0; len];
         stream.read_exact(&mut data).unwrap();
-        let meta = &data[len - 24..];
+        let meta = &data[..24];
         assert_eq!(meta[..4], 128u32.to_be_bytes());
         assert_eq!(meta[4..8], 48u32.to_be_bytes());
         assert_eq!(meta[8..16], seq.to_be_bytes());

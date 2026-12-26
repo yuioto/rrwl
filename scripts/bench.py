@@ -36,7 +36,7 @@ def main():
                 if status:
                     raise RuntimeError(data.decode())
                 times.append(time.monotonic())
-                w, h, seq, _ = struct.unpack(">IIQQ", data[-24:])
+                w, h, seq, _ = struct.unpack(">IIQQ", data[:24])
                 if len(data) != w * h * 4 + 24 or seq != i:
                     raise ValueError("invalid frame")
         intervals = [1000 * (b - a) for a, b in zip(times, times[1:])]

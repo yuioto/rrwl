@@ -33,7 +33,7 @@ impl Frames {
         })
     }
 
-    pub fn frame(&mut self, fs: &mut impl FileSystem) -> Result<Vec<u8>> {
+    pub fn frame(&mut self, fs: &mut impl FileSystem, header: &mut Vec<u8>) -> Result<Vec<u8>> {
         let now = Instant::now();
         self.next = now + self.interval;
         let info: serde_json::Value = serde_json::from_slice(&fs.read(&self.info)?)?;
@@ -44,12 +44,11 @@ impl Frames {
                 .try_into()?)
         };
         let (w, h) = (dimension("width")?, dimension("height")?);
-        let mut data = fs.read(&self.path)?;
-        // A fixed-size trailer avoids moving the pixels to prepend metadata.
-        data.extend(w.to_be_bytes());
-        data.extend(h.to_be_bytes());
-        data.extend(self.seq.to_be_bytes());
-        data.extend((now.duration_since(self.start).as_micros() as u64).to_be_bytes());
+        let data = fs.read(&self.path)?;
+        header.extend(w.to_be_bytes());
+        header.extend(h.to_be_bytes());
+        header.extend(self.seq.to_be_bytes());
+        header.extend((now.duration_since(self.start).as_micros() as u64).to_be_bytes());
         self.seq += 1;
         Ok(data)
     }
@@ -67,9 +66,9 @@ impl Subscription {
             Self::Windows(last) => (*last != Some(fs.window_revision())).then(Instant::now),
         }
     }
-    pub fn sample(&mut self, fs: &mut impl FileSystem) -> Result<Vec<u8>> {
+    pub fn sample(&mut self, fs: &mut impl FileSystem, header: &mut Vec<u8>) -> Result<Vec<u8>> {
         match self {
-            Self::Capture(frames) => frames.frame(fs),
+            Self::Capture(frames) => frames.frame(fs, header),
             Self::Windows(last) => {
                 let revision = fs.window_revision();
                 let mut windows = Vec::new();
