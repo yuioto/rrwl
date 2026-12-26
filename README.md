@@ -170,3 +170,11 @@ This test needs the mount prerequisites above and is ignored by default.
 Licensed under either the [MIT License](LICENSE-MIT) or the [Apache License, Version 2.0](LICENSE-APACHE), at your option.
 
 The original MIT copyright and permission notice for protocol handler scaffolding adapted from Smithay is retained at the top of `src/compositor/protocol.rs`. Preserve that notice when distributing the code under either project license. The project license choice does not imply an Apache-2.0 patent grant from the original Smithay authors. Dependencies remain subject to their own licenses.
+
+### Named instances
+
+Set `RRWL_INSTANCE=one` for both the server and its CLI. Clients use
+`WAYLAND_DISPLAY=wayland-rrwl-one`. The control and 9P sockets live in
+`$XDG_RUNTIME_DIR/rrwl-one/` unless explicitly overridden. Names accept 1–32
+ASCII letters, digits, hyphens or underscores. Each process has its own seat,
+output and window IDs. Processes under the same UID still share trust.

@@ -186,3 +186,64 @@ fn unmapped_windows_release_tiles_and_can_remap() {
     );
     wait_exit(&mut server);
 }
+
+#[test]
+fn named_instances_share_a_runtime_but_not_sockets() {
+    let dir = tempfile::tempdir().unwrap();
+    let command = |name: &str| {
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_rrwl"));
+        cmd.env("XDG_RUNTIME_DIR", dir.path())
+            .env("RRWL_INSTANCE", name)
+            .env_remove("RRWL_SOCKET")
+            .env_remove("RRWL_9P_SOCKET");
+        cmd
+    };
+    for invalid in ["", "../bad", "a/b", &"a".repeat(33)] {
+        assert!(
+            !command(invalid)
+                .args(["ls", "/"])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        assert!(
+            String::from_utf8_lossy(&command(invalid).args(["ls", "/"]).output().unwrap().stderr)
+                .contains("RRWL_INSTANCE")
+        );
+    }
+    let mut servers = Vec::new();
+    for (name, width) in [("one", "64"), ("two", "96")] {
+        let server =
+            crate::support::Server(command(name).args(["serve", width, "48"]).spawn().unwrap());
+        servers.push((name, width, server));
+    }
+    for (name, width, mut server) in servers {
+        let start = std::time::Instant::now();
+        let info = loop {
+            let out = command(name)
+                .args(["read", "/output/info"])
+                .output()
+                .unwrap();
+            if out.status.success() {
+                break serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap();
+            }
+            assert!(start.elapsed().as_secs() < 5);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        assert_eq!(info["width"], width.parse::<u32>().unwrap());
+        let display = format!("wayland-rrwl-{name}");
+        assert_eq!(info["wayland_display"], display);
+        for path in [display, format!("rrwl-{name}/fs.sock")] {
+            std::os::unix::net::UnixStream::connect(dir.path().join(path)).unwrap();
+        }
+        assert!(
+            command(name)
+                .args(["write", "/ctl", "quit"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        crate::support::wait_exit(&mut server);
+    }
+}
