@@ -1,8 +1,8 @@
 # rrwl
 
-A headless Wayland tiling compositor controlled through a filesystem abstraction. Built with Rust 2024, Smithay 0.7 (based on wayland-rs), and Pixman software rendering. No GPU, monitor, input devices, or FUSE mount permissions are required.
+A headless Wayland tiling compositor controlled through a filesystem abstraction. It uses Rust 2024 and Smithay 0.7. Pixman is the default renderer. No GPU, monitor, input devices or FUSE mount permissions are required for software clients.
 
-This is a minimal implementation, not a complete desktop environment. Windows occupy equal horizontal tiles in creation order on a single virtual output. Closing a window updates the layout. Window content is clipped to its tile. Clients submit frames through `wl_shm`; software composition runs on screenshot reads. A single-threaded calloop event loop dispatches socket requests as soon as they are ready. Frame callbacks use a separate 60 Hz deadline timer, enabled only while mapped surfaces have pending callbacks. Missed frame deadlines are skipped; I/O never waits for the next frame.
+Windows occupy equal horizontal tiles in creation order on a single virtual output. Closing a window updates the layout. Window content is clipped to its tile. Both renderers accept `wl_shm` and compose on demand. A single-threaded calloop event loop dispatches socket requests as soon as they are ready. Frame callbacks use a separate 60 Hz deadline timer, enabled only while mapped surfaces have pending callbacks. Missed frame deadlines are skipped.
 
 ## Build and run
 
@@ -25,7 +25,28 @@ export WAYLAND_DISPLAY=wayland-rrwl
 ./target/release/rrwl read /output/frame.ppm > desktop.ppm
 ```
 
-Each output dimension must be between 1 and 4096 pixels. The default is 1280 by 720. Once the mapped window count reaches the output width, additional windows trying to map receive a close request so every tile remains at least one pixel wide. Applications still need their own fonts, runtime dependencies, and software rendering support. Compatibility with every desktop toolkit is not guaranteed.
+Each output dimension must be between 1 and 4096 pixels. The default is 1280 by 720. Once the mapped window count reaches the output width, additional windows trying to map receive a close request so every tile remains at least one pixel wide. Applications still need their own fonts and runtime dependencies.
+
+### GPU clients and Xwayland
+
+To run a hardware-rendered application, select a Linux DRM render node accessible to your user. The server loads EGL on demand and creates an offscreen OpenGL ES context on that device. The driver must support EGL device enumeration, DMA-BUF import and linear 32-bit color buffers. The server fails on an invalid device. Use the same GPU for the application.
+
+```sh
+# First terminal
+RRWL_INSTANCE=play RRWL_LAYOUT=fullscreen RRWL_RENDER_NODE=/dev/dri/renderD128 \
+  ./target/release/rrwl serve 1280 720
+
+# Second terminal, with the same XDG_RUNTIME_DIR
+export RRWL_INSTANCE=play
+./target/release/rrwl read /output/info
+scripts/with-xwayland.py vkcube --wsi xcb
+# Alternatively, run one native client
+WAYLAND_DISPLAY=wayland-rrwl-play vkcube --wsi wayland
+```
+
+Replace the example command with a local foreground application. The Python 3 helper queries the server for size, Wayland socket and renderer. It starts a rootful Xwayland with a private cookie and TCP listening disabled. Pixman sessions use Xwayland's shared-memory mode. Set `RRWL_BIN` to use an installed rrwl executable. The X server exits when the command exits. Programs that hand off to an existing desktop process may stay on their original display.
+
+One Xwayland display appears as one rrwl window. Frame capture includes every visible X client on that display. Use a separate instance for each trusted workload. The helper does not start an X window manager. For automated input, verify the active window and image before sending events.
 
 ### Named instances
 
@@ -186,11 +207,18 @@ printf 'motion 20 30\n' | 9p -a unix!/tmp/rrwl-fs.sock write windows/1/input
 - One output, one workspace, horizontal tiling or a single fullscreen toplevel. No floating windows, decorations, window dragging, dynamic output resizing, or minimum-size negotiation.
 - xdg toplevels and subsurfaces are supported. Popups are explicitly dismissed; menus and tooltips are unavailable.
 - Keyboard and pointer input only. No touch, IME, clipboard file interface, gestures, or virtual device protocols.
-- Software frames use `wl_shm`. No linux-dmabuf advertisement, Xwayland, GPU rendering, audio, video encoding, or native network service.
+- The optional [Linux DMA-BUF](https://wayland.app/protocols/linux-dmabuf-v1) path accepts a single linear plane at offset zero in ARGB, XRGB, ABGR or XBGR 8888. Client buffers are limited to 4096 pixels per dimension and a stride of 16384 bytes. Readback still copies pixels into CPU memory. Other modifiers, explicit synchronization, audio and encoding are outside the compositor.
 - Namespace entries follow the toplevel lifecycle, while only mapped windows occupy tiles. Unmapped windows retain their IDs with `mapped: false` and zero-sized geometry; input, focus, and screenshot requests fail until they remap. Closing or unmapping the focused window focuses the last remaining mapped window.
 - This prototype targets trusted local applications. Resource isolation against malicious Wayland clients and comprehensive desktop compatibility testing are not provided.
 
 ## Validation
+
+With a supported device and `vkcube` from Vulkan-Tools, run both tests below. The second also requires Xwayland. Each starts a private server, waits for the Vulkan client to finish, and checks that the output contains several distinct nonuniform frames.
+
+```sh
+RRWL_RENDER_NODE=/dev/dri/renderD128 scripts/check-vulkan.py
+RRWL_RENDER_NODE=/dev/dri/renderD128 scripts/check-vulkan.py --xwayland
+```
 
 After `cargo build --release`, run `scripts/check-video.sh` for an optional
 end-to-end test with FFmpeg, mpv (`wlshm`), Python 3, GNU timeout and awk.
