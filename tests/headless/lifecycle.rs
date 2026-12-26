@@ -94,9 +94,19 @@ fn startup_preserves_existing_files_and_legacy_listeners() {
 }
 
 #[test]
+fn fullscreen_keeps_first_window_at_output_size() {
+    exercise_mapping(true);
+}
+#[test]
 fn unmapped_windows_release_tiles_and_can_remap() {
+    exercise_mapping(false);
+}
+fn exercise_mapping(fullscreen: bool) {
     let runtime = tempfile::tempdir().unwrap();
-    let mut server = start_server(runtime.path());
+    let mut server = crate::support::with_layout(
+        runtime.path(),
+        if fullscreen { "fullscreen" } else { "tiling" },
+    );
     let stream = UnixStream::connect(runtime.path().join("wayland-rrwl")).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(3)))
@@ -115,7 +125,9 @@ fn unmapped_windows_release_tiles_and_can_remap() {
         serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()
     };
     let mut windows = vec![];
-    state.paused.insert(1);
+    if !fullscreen {
+        state.paused.insert(1);
+    }
     for i in 0..2 {
         let surface = state.compositor.as_ref().unwrap().create_surface(&qh, ());
         let xdg = state.wm.as_ref().unwrap().get_xdg_surface(&surface, &qh, i);
@@ -130,6 +142,12 @@ fn unmapped_windows_release_tiles_and_can_remap() {
     }
     assert_eq!(info(1)["width"], 128);
     assert_eq!(info(2)["mapped"], false);
+    if fullscreen {
+        assert_eq!(state.sizes, [(128, 48); 2]);
+        assert!(state.closes > 0);
+        assert_eq!(info(1)["focused"], true);
+        return;
+    }
     for (file, data) in [("input", "key 30 down"), ("ctl", "focus")] {
         assert_eq!(
             req(serde_json::json!({"op":"write","path":format!("/windows/2/{file}"),"data":data}))

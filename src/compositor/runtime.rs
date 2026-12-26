@@ -42,6 +42,14 @@ pub fn run(runtime: &Path, socket: &Path, width: i32, height: i32) -> Result<()>
         (1..=4096).contains(&width) && (1..=4096).contains(&height),
         "output dimensions must be between 1 and 4096"
     );
+    let fullscreen = match std::env::var_os("RRWL_LAYOUT")
+        .as_deref()
+        .map(|s| s.to_str())
+    {
+        None | Some(Some("tiling")) => false,
+        Some(Some("fullscreen")) => true,
+        _ => anyhow::bail!("RRWL_LAYOUT must be tiling or fullscreen"),
+    };
     let name = instance_name()?;
     let display_name = format!("wayland-{name}");
     let private = runtime.join(name);
@@ -94,6 +102,7 @@ pub fn run(runtime: &Path, socket: &Path, width: i32, height: i32) -> Result<()>
     seat.add_keyboard(Default::default(), 200, 25)?;
     seat.add_pointer();
     let mut app = App {
+        fullscreen,
         display_name,
         compositor_state: CompositorState::new::<App>(&dh),
         xdg_shell_state: XdgShellState::new::<App>(&dh),

@@ -55,6 +55,7 @@ impl Window {
 }
 
 struct App {
+    fullscreen: bool,
     display_name: String,
     compositor_state: CompositorState,
     xdg_shell_state: XdgShellState,

@@ -25,10 +25,15 @@ pub(crate) fn request(runtime: &std::path::Path, value: serde_json::Value) -> (u
     (head[0], data)
 }
 pub(crate) fn start_server(runtime: &std::path::Path) -> Server {
+    with_layout(runtime, "tiling")
+}
+pub(crate) fn with_layout(runtime: &std::path::Path, layout: &str) -> Server {
     let mut server = Server(
         Command::new(env!("CARGO_BIN_EXE_rrwl"))
             .args(["serve", "128", "48"])
             .env("XDG_RUNTIME_DIR", runtime)
+            .env("RRWL_LAYOUT", layout)
+            .env_remove("RRWL_INSTANCE")
             .env_remove("RRWL_SOCKET")
             .env_remove("RRWL_9P_SOCKET")
             .stdout(Stdio::null())

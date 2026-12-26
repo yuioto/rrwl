@@ -37,7 +37,7 @@ impl App {
         }
         if !self.windows[index].mapped && has_buffer {
             let count = self.windows.iter().filter(|w| w.mapped).count();
-            if count >= self.size.0 as usize {
+            if (self.fullscreen && count != 0) || count >= self.size.0 as usize {
                 self.windows[index].surface.send_close();
                 return;
             }
@@ -49,7 +49,12 @@ impl App {
         } else if !has_buffer && !self.windows[index].surface.is_initial_configure_sent() {
             let count = self.windows.iter().filter(|w| w.mapped).count() + 1;
             self.windows[index].surface.with_pending_state(|state| {
-                state.size = Some(((self.size.0 / count as i32).max(1), self.size.1).into());
+                if self.fullscreen {
+                    state.size = Some(self.size.into());
+                    state.states.set(xdg_toplevel::State::Fullscreen);
+                } else {
+                    state.size = Some(((self.size.0 / count as i32).max(1), self.size.1).into());
+                }
                 state.states.unset(xdg_toplevel::State::Activated);
             });
             self.windows[index].surface.send_configure();
@@ -98,10 +103,14 @@ impl App {
             w.rect = rect;
             w.surface.with_pending_state(|state| {
                 state.size = Some(rect.size);
-                state.states.set(xdg_toplevel::State::TiledLeft);
-                state.states.set(xdg_toplevel::State::TiledRight);
-                state.states.set(xdg_toplevel::State::TiledTop);
-                state.states.set(xdg_toplevel::State::TiledBottom);
+                if self.fullscreen {
+                    state.states.set(xdg_toplevel::State::Fullscreen);
+                } else {
+                    state.states.set(xdg_toplevel::State::TiledLeft);
+                    state.states.set(xdg_toplevel::State::TiledRight);
+                    state.states.set(xdg_toplevel::State::TiledTop);
+                    state.states.set(xdg_toplevel::State::TiledBottom);
+                }
                 if Some(w.id) == self.focused {
                     state.states.set(xdg_toplevel::State::Activated);
                 } else {

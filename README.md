@@ -178,3 +178,7 @@ Set `RRWL_INSTANCE=one` for both the server and its CLI. Clients use
 `$XDG_RUNTIME_DIR/rrwl-one/` unless explicitly overridden. Names accept 1–32
 ASCII letters, digits, hyphens or underscores. Each process has its own seat,
 output and window IDs. Processes under the same UID still share trust.
+
+For single-window automation use `RRWL_LAYOUT=fullscreen rrwl serve 1280 720`.
+The first mapped toplevel receives the full output. Further toplevels are
+asked to close until it unmaps. Use the default `tiling` for multi-window apps.
