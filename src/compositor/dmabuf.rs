@@ -48,9 +48,12 @@ pub(super) fn initialize(dh: &DisplayHandle) -> Result<(Backend, DmabufState)> {
         // SAFETY: the new context is only ever used on this event-loop thread.
         let renderer = unsafe { GlesRenderer::new(context)? };
         let formats = renderer.dmabuf_formats();
-        let feedback =
-            DmabufFeedbackBuilder::new(device, formats.iter().copied().filter(supported))
-                .build()?;
+        let mut usable = formats.iter().copied().filter(supported).peekable();
+        ensure!(
+            usable.peek().is_some(),
+            "RRWL_RENDER_NODE has no supported linear DMA-BUF formats"
+        );
+        let feedback = DmabufFeedbackBuilder::new(device, usable).build()?;
         state.create_global_with_default_feedback::<App>(dh, &feedback);
         return Ok((Backend::Gpu(Box::new(renderer)), state));
     }
