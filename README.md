@@ -178,7 +178,7 @@ printf 'motion 20 30\n' | 9p -a unix!/tmp/rrwl-fs.sock write windows/1/input
 
 ## Current limitations
 
-- One output, one workspace, equal horizontal tiles. No floating windows, decorations, window dragging, dynamic output resizing, or minimum-size negotiation.
+- One output, one workspace, horizontal tiling or a single fullscreen toplevel. No floating windows, decorations, window dragging, dynamic output resizing, or minimum-size negotiation.
 - xdg toplevels and subsurfaces are supported. Popups are explicitly dismissed; menus and tooltips are unavailable.
 - Keyboard and pointer input only. No touch, IME, clipboard file interface, gestures, or virtual device protocols.
 - Software frames use `wl_shm`. No linux-dmabuf advertisement, Xwayland, GPU rendering, audio, video encoding, or native network service.
@@ -186,6 +186,13 @@ printf 'motion 20 30\n' | 9p -a unix!/tmp/rrwl-fs.sock write windows/1/input
 - This prototype targets trusted local applications. Resource isolation against malicious Wayland clients and comprehensive desktop compatibility testing are not provided.
 
 ## Validation
+
+After `cargo build --release`, run `scripts/check-video.sh` for an optional
+end-to-end test with FFmpeg, mpv (`wlshm`), Python 3, GNU timeout and awk.
+It generates a silent 720p60 test pattern, plays it in a private Wayland
+instance using `wp_viewporter`, checks for changing pixels and measures both
+output and window delivery. No desktop display or FUSE mount is required.
+
 
 ```sh
 cargo test
