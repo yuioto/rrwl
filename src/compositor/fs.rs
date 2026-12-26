@@ -93,6 +93,8 @@ impl FileSystem for App {
             ["output", "info"] => Ok(serde_json::to_vec(&serde_json::json!({
                 "width": self.size.0, "height": self.size.1, "refresh_mhz": 60000,
                 "wayland_display": self.display_name,
+                "window_count": self.windows.len(),
+                "next_window_id": self.next_id,
                 "layout": if self.fullscreen {"fullscreen"}else{"tiling"},
                 "renderer": match self.renderer {
                     super::render::Backend::Cpu(_) => "pixman",

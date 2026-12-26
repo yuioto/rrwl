@@ -71,7 +71,7 @@ asked to close until it unmaps. Use the default `tiling` for multi-window apps.
 | `/` | list | Root directory |
 | `/ctl` | write | `quit` for graceful shutdown |
 | `/output` | list | Virtual output directory |
-| `/output/info` | read | JSON: dimensions, refresh rate, Wayland socket name, layout and renderer |
+| `/output/info` | read | JSON with dimensions, refresh rate, Wayland socket name, layout, renderer, `window_count` including unmapped toplevels and `next_window_id` |
 | `/output/frame.rgba` | read | RGBA8, top to bottom, stride = width × 4 |
 | `/output/frame.ppm` | read | Binary P6 PPM of the composed output |
 | `/windows` | list | Current toplevel IDs; increasing and never reused within a run |
@@ -81,6 +81,10 @@ asked to close until it unmaps. Use the default `tiling` for multi-window apps.
 | `/windows/ID/input` | write | One keyboard or pointer event |
 | `/windows/ID/frame.rgba` | read | RGBA8 of the mapped tile |
 | `/windows/ID/frame.ppm` | read | Composed image of the window's tile |
+
+On a dedicated fullscreen display a launcher can check for an empty output
+and read the next ID in one snapshot before starting a client. This does
+not reserve the ID. Keep unrelated clients off that display.
 
 Paths must be absolute and canonical. Dot components, repeated slashes, and trailing slashes are rejected. Unknown paths, unsupported operations, and invalid input return errors. Reads return complete snapshots; each write handles one command, not a script. Generic window text extraction and text insertion are not available.
 

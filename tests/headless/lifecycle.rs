@@ -142,6 +142,14 @@ fn exercise_mapping(fullscreen: bool) {
     let mut state = State::default();
     queue.roundtrip(&mut state).unwrap();
     let req = |value| request(runtime.path(), value);
+    let check_ids = |count, next| {
+        let (status, bytes) = req(serde_json::json!({"op":"read","path":"/output/info"}));
+        assert_eq!(status, 0);
+        let state = serde_json::from_slice::<serde_json::Value>(&bytes).unwrap();
+        assert_eq!(state["window_count"], count);
+        assert_eq!(state["next_window_id"], next);
+    };
+    check_ids(0, 1);
     let info = |id| {
         let (status, bytes) =
             req(serde_json::json!({"op":"read","path":format!("/windows/{id}/info")}));
@@ -166,6 +174,7 @@ fn exercise_mapping(fullscreen: bool) {
     }
     assert_eq!(info(1)["width"], 128);
     assert_eq!(info(2)["mapped"], false);
+    check_ids(2, 3);
     if fullscreen {
         assert_eq!(state.sizes, [(128, 48); 2]);
         assert!(state.closes > 0);
@@ -188,6 +197,7 @@ fn exercise_mapping(fullscreen: bool) {
     windows[1].1.destroy();
     state.surfaces[1].destroy();
     queue.roundtrip(&mut state).unwrap();
+    check_ids(1, 3);
     assert_eq!(info(1)["focused"], true);
 
     // Unmap the last visible window, then complete a fresh handshake on the same ID.
