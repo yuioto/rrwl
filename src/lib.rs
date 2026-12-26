@@ -1,4 +1,5 @@
 pub mod compositor;
+pub mod launch;
 mod listener;
 mod ninep;
 mod readiness;
