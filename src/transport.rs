@@ -1,4 +1,5 @@
 //! Bounded, nonblocking Unix transport for the virtual filesystem.
+use crate::subscription::Subscription;
 use crate::vfs::{FileSystem, Request};
 use anyhow::{Result, bail, ensure};
 use std::{
@@ -16,6 +17,7 @@ struct Peer {
     output: Option<Vec<u8>>,
     sent: usize,
     since: Instant,
+    subscription: Option<Subscription>,
 }
 pub struct Server {
     listener: crate::listener::LockedListener,
@@ -38,7 +40,10 @@ impl Server {
     pub(crate) fn deadline(&self) -> Option<Instant> {
         self.peers
             .iter()
-            .map(|p| p.since + Duration::from_secs(5))
+            .map(|p| match (&p.subscription, &p.output) {
+                (Some(sub), None) => sub.next,
+                _ => p.since + Duration::from_secs(5),
+            })
             .min()
     }
     pub fn poll(&mut self, fs: &mut impl FileSystem) -> Result<()> {
@@ -54,53 +59,20 @@ impl Server {
                         output: None,
                         sent: 0,
                         since: Instant::now(),
+                        subscription: None,
                     });
                 }
                 Err(e) if e.kind() == ErrorKind::WouldBlock => break,
                 Err(e) => return Err(e.into()),
             }
         }
-        self.peers.retain_mut(|peer| {
-            if peer.since.elapsed() > Duration::from_secs(5) {
-                return false;
-            }
-            if peer.output.is_none() {
-                let mut bytes = [0; 4096];
-                match peer.stream.read(&mut bytes) {
-                    Ok(0) => return false,
-                    Ok(n) => peer.input.extend_from_slice(&bytes[..n]),
-                    Err(e) if e.kind() == ErrorKind::WouldBlock => return true,
-                    Err(_) => return false,
-                }
-                if peer.input.len() > MAX_REQUEST {
-                    return false;
-                }
-                if let Some(end) = peer.input.iter().position(|b| *b == b'\n') {
-                    let result = serde_json::from_slice::<Request>(&peer.input[..end])
-                        .map_err(Into::into)
-                        .and_then(|r| fs.execute(r));
-                    let (status, payload) = match result {
-                        Ok(data) => (0, data),
-                        Err(e) => (1, e.to_string().into_bytes()),
-                    };
-                    let mut output = Vec::with_capacity(5 + payload.len());
-                    output.push(status);
-                    output.extend_from_slice(&(payload.len() as u32).to_be_bytes());
-                    output.extend(payload);
-                    peer.output = Some(output);
-                }
-            }
-            if let Some(output) = &peer.output {
-                match peer.stream.write(&output[peer.sent..]) {
-                    Ok(0) => return false,
-                    Ok(n) => peer.sent += n,
-                    Err(e) if e.kind() == ErrorKind::WouldBlock => return true,
-                    Err(_) => return false,
-                }
-                return peer.sent < output.len();
-            }
-            true
-        });
+        let mut subscriptions = self
+            .peers
+            .iter()
+            .filter(|p| p.subscription.is_some())
+            .count();
+        self.peers
+            .retain_mut(|peer| peer.poll(fs, &mut subscriptions));
         if self.peers.len() < 16 {
             if self.watch.is_none() {
                 self.watch = Some(crate::readiness::Watch::new(&self.listener, &self.handle)?);
@@ -114,6 +86,80 @@ impl Server {
         Ok(())
     }
 }
+impl Peer {
+    fn poll(&mut self, fs: &mut impl FileSystem, subscriptions: &mut usize) -> bool {
+        if (self.output.is_some() || self.subscription.is_none())
+            && self.since.elapsed() > Duration::from_secs(5)
+        {
+            return false;
+        }
+        if self.output.is_none() {
+            let mut bytes = [0; 4096];
+            match self.stream.read(&mut bytes) {
+                Ok(0) => return false,
+                Ok(_) if self.subscription.is_some() => return false,
+                Ok(n) => self.input.extend_from_slice(&bytes[..n]),
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+                Err(_) => return false,
+            }
+            let result = if let Some(sub) = &mut self.subscription {
+                if Instant::now() < sub.next {
+                    return true;
+                }
+                sub.frame(fs)
+            } else {
+                if self.input.len() > MAX_REQUEST {
+                    return false;
+                }
+                let Some(end) = self.input.iter().position(|b| *b == b'\n') else {
+                    return true;
+                };
+                serde_json::from_slice::<Request>(&self.input[..end])
+                    .map_err(Into::into)
+                    .and_then(|r| match r {
+                        Request::Stream { path, fps } => {
+                            ensure!(*subscriptions < 4, "too many streams");
+                            let mut sub = Subscription::new(path, fps)?;
+                            let data = sub.frame(fs)?;
+                            *subscriptions += 1;
+                            self.subscription = Some(sub);
+                            Ok(data)
+                        }
+                        r => fs.execute(r),
+                    })
+            };
+            let (status, payload) = match result {
+                Ok(data) => (0, data),
+                Err(e) => {
+                    self.subscription = None;
+                    (1, e.to_string().into_bytes())
+                }
+            };
+            let mut output = Vec::with_capacity(5 + payload.len());
+            output.push(status);
+            output.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+            output.extend(payload);
+            self.output = Some(output);
+            self.sent = 0;
+            if self.subscription.is_some() {
+                self.since = Instant::now();
+            }
+        }
+        let output = self.output.as_ref().unwrap();
+        match self.stream.write(&output[self.sent..]) {
+            Ok(0) => return false,
+            Ok(n) => self.sent += n,
+            Err(e) if e.kind() == ErrorKind::WouldBlock => return true,
+            Err(_) => return false,
+        }
+        if self.sent < output.len() {
+            return true;
+        }
+        self.output = None;
+        self.subscription.is_some()
+    }
+}
+
 pub fn call(socket: &Path, request: &Request) -> Result<Vec<u8>> {
     let mut stream = UnixStream::connect(socket)?;
     stream.set_read_timeout(Some(Duration::from_secs(6)))?;
