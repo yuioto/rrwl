@@ -44,7 +44,14 @@ def check(root, xwayland):
         ]
         if xwayland:
             env["RRWL_BIN"] = str(RRWL)
-            args.insert(0, str(Path(__file__).resolve().with_name("with-xwayland.py")))
+            # Simulate a short-lived launcher followed by a new X client.
+            args[:0] = [
+                str(Path(__file__).resolve().with_name("with-xwayland.py")),
+                "sh",
+                "-ec",
+                'vkcube --wsi xcb --c 3 --suppress_popups && exec "$@"',
+                "check-xcb",
+            ]
         cube = sp.Popen(args, env=env, cwd=root)
         samples = set()
         deadline = time.monotonic() + 12
@@ -57,8 +64,12 @@ def check(root, xwayland):
             red = pixels[::316]
             if len(set(red)) > 3:
                 samples.add(red)
+                if xwayland and len(samples) == 5:
+                    ids = sp.check_output([RRWL, "ls", "/windows"], env=env, timeout=5)
+                    if ids.split() != [b"1"]:
+                        raise RuntimeError("Xwayland window changed between clients")
             time.sleep(0.08)
-        if cube.wait(timeout=1) or len(samples) < 3:
+        if cube.wait(timeout=2) or len(samples) < 5:
             raise RuntimeError(
                 f"vkcube exited with {cube.returncode}, {len(samples)} frames"
             )

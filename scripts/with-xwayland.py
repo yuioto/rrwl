@@ -37,6 +37,9 @@ def run(command, folder):
     size = f"{info['width']}x{info['height']}"
     args = [
         "Xwayland",
+        # A launcher may close its last X connection before the game connects.
+        # Keep the root surface (and its pinned rrwl window ID) across that gap.
+        "-noreset",
         "-geometry",
         size,
         "-nolisten",
@@ -83,7 +86,8 @@ def run(command, folder):
 
 if __name__ == "__main__":
     if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help"):
-        raise SystemExit("usage: with-xwayland.py COMMAND [ARG ...]")
+        print("usage: with-xwayland.py COMMAND [ARG ...]")
+        raise SystemExit(2 if len(sys.argv) < 2 else 0)
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
         with tempfile.TemporaryDirectory() as directory:
